@@ -1,0 +1,30 @@
+model:    (dry-run)
+mode:     random
+run at:   2026-07-05 14:43:33
+base doc: test_tables.docx
+output:   modified_dry-run.docx
+
+commentary (LLM): local dry-run generator
+
+proposed 4 action(s); 4 applied, 0 rejected
+
+APPLIED (in order):
+  1. edit_cell  T1 [1][0] -> 'edited 17'
+  2. edit_cell  T4 [0][0] -> 'edited 62'
+  3. delete_row T6 @row 2  (echo: 'Senior Dev | Globex | 2023 | 2026')
+  4. add_row    T4 @row 4  ['cell 43']
+
+REJECTED (invalid, skipped):
+  (none)
+
+TABLE DIMENSIONS (rows x cols, before -> after):
+    T0: 5x2 -> 5x2
+  * T1: 3x2 -> 3x2
+    T2: 6x2 -> 6x2
+    T3: 2x2 -> 2x2
+  * T4: 4x1 -> 5x1
+    T5: 4x3 -> 4x3
+  * T6: 3x4 -> 2x4
+    T7: 8x2 -> 8x2
+
+VERIFY: OK — final document matches the simulated actions exactly

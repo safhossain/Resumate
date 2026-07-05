@@ -48,6 +48,17 @@
   position: relative;
 }
 
+/* Pre-existing template markers (e.g. literal `{{`/`}}`) detected in the
+ * uploaded document — red, non-interactive; tailoring is disabled while
+ * any exist. Wraps text only, so char offsets stay intact. */
+.jinja-hazard-inline {
+  background-color: rgba(239, 68, 68, 0.28);
+  border-bottom: 2px solid rgb(239, 68, 68);
+  border-radius: 2px;
+  padding: 0 1px;
+  position: relative;
+}
+
 /*
  * Over already-marked text, suppress the highlighter pen cursor — the region
  * is no longer selectable for marking. Use the hand (pointer) cursor to signal
@@ -121,6 +132,23 @@
 .ph-flash-locate {
   animation: phLocatePulse 0.9s ease-out 0s 1;
   border-radius: 2px;
+}
+
+/* ── docx tables ────────────────────────────────────────────────────
+ * The <table>/<tr>/<td> scaffold is visual only — offsets live on the
+ * .resume-cell divs inside each td (same contract as paragraphs). */
+.resume-table {
+  border-collapse: collapse;
+  margin: 0.5rem 0;
+  width: 100%;
+}
+.resume-td {
+  border: 1px solid rgba(107, 114, 128, 0.45);
+  padding: 2px 6px;
+  vertical-align: top;
+}
+.resume-table tr:first-child .resume-cell {
+  font-weight: 600;
 }
 
 /* Tab characters from DOCX tab stops — preserved so Range.toString() returns \t */

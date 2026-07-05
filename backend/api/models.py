@@ -11,6 +11,17 @@ class DocumentElement(BaseModel):
     offset: int  # character offset in raw_text
 
 
+class JinjaHazard(BaseModel):
+    """A pre-existing template-delimiter sequence found in an uploaded document.
+
+    Offsets index into ``raw_text``. Their presence conflicts with the internal
+    template engine, so tailoring is blocked for the session.
+    """
+    start: int
+    end: int
+    text: str
+
+
 class UploadResponse(BaseModel):
     session_id: str
     rendered_html: str
@@ -18,6 +29,9 @@ class UploadResponse(BaseModel):
     document_structure: list[DocumentElement]
     file_format: str  # "docx" | "txt" | "tex"
     tex_pdf_url: Optional[str] = None
+    jinja_hazards: list[JinjaHazard] = []
+    # Delimiters found outside the visible text (docx tables/headers/footers).
+    hidden_hazard_count: int = 0
 
 
 class PlaceholderCreate(BaseModel):
@@ -158,6 +172,8 @@ class SessionDetail(BaseModel):
     outputs: list
     tex_pdf_url: Optional[str] = None
     acc: str = ""
+    jinja_hazards: list[JinjaHazard] = []
+    hidden_hazard_count: int = 0
 
 
 class SessionSaveRequest(BaseModel):

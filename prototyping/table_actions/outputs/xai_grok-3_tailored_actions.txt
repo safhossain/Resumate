@@ -1,0 +1,35 @@
+model:    xai/grok-3
+mode:     tailor (posting: posting_1.txt)
+run at:   2026-07-05 14:48:45
+base doc: test_tables.docx
+output:   modified_xai_grok-3_tailored.docx
+
+commentary (LLM): Edited table 0 and 7 to directly echo posting keywords (C#/.NET, ASP.NET Web API/EF, SQL Server, Azure services) using existing evidence phrasing. Updated cert table to emphasize Azure. Added one Azure row. Left unrelated tables (skills/projects) untouched to avoid false claims.
+
+proposed 9 action(s); 9 applied, 0 rejected
+
+APPLIED (in order):
+  1. edit_cell  T0 [1][0] -> 'C# and .NET (Framework/Core)'
+  2. edit_cell  T0 [1][1] -> '5 years building backend services in .NET'
+  3. edit_cell  T0 [2][0] -> 'ASP.NET Web API and Entity Framework'
+  4. edit_cell  T0 [3][0] -> 'SQL Server design and optimization'
+  5. edit_cell  T0 [3][1] -> 'SQL Server schema design and tuning'
+  6. add_row    T0 @row 5  ['Azure (App Service, Functions)', 'Azure Fundamentals + production workloads']
+  7. edit_cell  T1 [1][0] -> 'Azure Solutions Architect'
+  8. edit_cell  T7 [1][0] -> 'Azure experience'
+  9. edit_cell  T7 [1][1] -> '3 years on Azure'
+
+REJECTED (invalid, skipped):
+  (none)
+
+TABLE DIMENSIONS (rows x cols, before -> after):
+  * T0: 5x2 -> 6x2
+  * T1: 3x2 -> 3x2
+    T2: 6x2 -> 6x2
+    T3: 2x2 -> 2x2
+    T4: 4x1 -> 4x1
+    T5: 4x3 -> 4x3
+    T6: 3x4 -> 3x4
+  * T7: 8x2 -> 8x2
+
+VERIFY: OK — final document matches the simulated actions exactly

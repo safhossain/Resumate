@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import type {
   DocumentElement,
+  JinjaHazard,
   PlaceholderResponse,
   SessionSummary,
 } from '../api/client'
@@ -54,6 +55,8 @@ export const useSessionStore = defineStore('session', () => {
   const documentStructure = ref<DocumentElement[]>([])
   const placeholders = ref<Record<string, PlaceholderResponse>>({})
   const texPdfUrl = ref<string | null>(null)
+  const jinjaHazards = ref<JinjaHazard[]>([])
+  const hiddenHazardCount = ref(0)
   const isUploading = ref(false)
   const savedSessions = ref<SessionSummary[]>([])
 
@@ -88,6 +91,11 @@ export const useSessionStore = defineStore('session', () => {
   const sensitivePlaceholders = computed(() =>
     placeholderList.value.filter((p) => p.type === 'sensitive'),
   )
+  /** True when the uploaded document contains template markers anywhere
+   * (visible text or hidden regions like docx tables) — tailoring is blocked. */
+  const hasJinjaHazards = computed(
+    () => jinjaHazards.value.length > 0 || hiddenHazardCount.value > 0,
+  )
 
   function reset() {
     sessionId.value = null
@@ -98,6 +106,8 @@ export const useSessionStore = defineStore('session', () => {
     documentStructure.value = []
     placeholders.value = {}
     texPdfUrl.value = null
+    jinjaHazards.value = []
+    hiddenHazardCount.value = 0
   }
 
   async function upload(file: File) {
@@ -111,6 +121,8 @@ export const useSessionStore = defineStore('session', () => {
       rawText.value = res.raw_text
       documentStructure.value = res.document_structure
       texPdfUrl.value = res.tex_pdf_url
+      jinjaHazards.value = res.jinja_hazards ?? []
+      hiddenHazardCount.value = res.hidden_hazard_count ?? 0
       placeholders.value = {}
     } finally {
       isUploading.value = false
@@ -212,6 +224,8 @@ export const useSessionStore = defineStore('session', () => {
     documentStructure.value = data.document_structure
     placeholders.value = data.placeholders as Record<string, PlaceholderResponse>
     texPdfUrl.value = data.tex_pdf_url
+    jinjaHazards.value = data.jinja_hazards ?? []
+    hiddenHazardCount.value = data.hidden_hazard_count ?? 0
 
     // Restore persisted ACC into the pipeline store (lazy import avoids circular dep)
     const { usePipelineStore } = await import('./pipeline')
@@ -239,12 +253,15 @@ export const useSessionStore = defineStore('session', () => {
     documentStructure,
     placeholders,
     texPdfUrl,
+    jinjaHazards,
+    hiddenHazardCount,
     isUploading,
     savedSessions,
     hasSession,
     placeholderList,
     tailorPlaceholders,
     sensitivePlaceholders,
+    hasJinjaHazards,
     reset,
     upload,
     addPlaceholder,

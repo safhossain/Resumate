@@ -1,0 +1,31 @@
+model:    gemini/gemini-3-flash
+mode:     random
+run at:   2026-07-05 14:45:57
+base doc: test_tables.docx
+output:   modified_gemini_gemini-3-flash.docx
+
+commentary (LLM): Updated certifications and role history to reflect professional growth. Cleaned up empty rows in the project table and refined phrasing in experience and highlights sections.
+
+proposed 5 action(s); 5 applied, 0 rejected
+
+APPLIED (in order):
+  1. add_row    T1 @row 3  ['Google Cloud Professional', '2022']
+  2. delete_row T2 @row 1  (echo: ' | ')
+  3. edit_cell  T4 [1][0] -> 'Shipped v2.1 platform ahead of schedule with zero downtime'
+  4. add_row    T6 @row 3  ['Intern', 'Startup Inc', '2019', '2020']
+  5. edit_cell  T0 [4][1] -> 'Led a 6-person cross-functional team'
+
+REJECTED (invalid, skipped):
+  (none)
+
+TABLE DIMENSIONS (rows x cols, before -> after):
+  * T0: 5x2 -> 5x2
+  * T1: 3x2 -> 4x2
+  * T2: 6x2 -> 5x2
+    T3: 2x2 -> 2x2
+  * T4: 4x1 -> 4x1
+    T5: 4x3 -> 4x3
+  * T6: 3x4 -> 4x4
+    T7: 8x2 -> 8x2
+
+VERIFY: OK — final document matches the simulated actions exactly

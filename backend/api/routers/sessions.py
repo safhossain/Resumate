@@ -5,6 +5,7 @@ from pydantic import BaseModel
 
 from ..models import (
     DocumentElement,
+    JinjaHazard,
     SessionDetail,
     SessionSaveRequest,
     SessionSummary,
@@ -26,6 +27,11 @@ async def get_session(session_id: str):
     except FileNotFoundError:
         raise HTTPException(404, "Session not found")
 
+    # Backfill hazard detection on sessions created before it existed.
+    from .upload import ensure_hazard_fields
+
+    data = ensure_hazard_fields(session_id, data)
+
     return SessionDetail(
         session_id=data["session_id"],
         name=data.get("name"),
@@ -41,6 +47,8 @@ async def get_session(session_id: str):
         outputs=data["outputs"],
         tex_pdf_url=data.get("tex_pdf_url"),
         acc=data.get("acc", ""),
+        jinja_hazards=[JinjaHazard(**h) for h in data.get("jinja_hazards", [])],
+        hidden_hazard_count=data.get("hidden_hazard_count", 0),
     )
 
 

@@ -1,0 +1,32 @@
+model:    claude/sonnet-4.6
+mode:     random
+run at:   2026-07-05 14:44:48
+base doc: test_tables.docx
+output:   modified_claude_sonnet-4.6.docx
+
+commentary (LLM): I spread edits, additions, and deletions across tables 0, 1, 2, 5, 6, and 7 to achieve good variety: updating a cell in the skills match table, appending a new certification, removing a trailing blank row from the projects table, upgrading Go skill level, adding a mentorship evidence row, and deleting the older job entry from the work history table.
+
+proposed 6 action(s); 6 applied, 0 rejected
+
+APPLIED (in order):
+  1. edit_cell  T0 [1][1] -> '6 years building backend services in Python'
+  2. add_row    T1 @row 3  ['Google Cloud Professional', '2025']
+  3. delete_row T2 @row 5  (echo: ' | ')
+  4. edit_cell  T5 [3][1] -> 'Advanced'
+  5. add_row    T7 @row 8  ['Mentorship', 'Coached 3 junior engineers to promotion']
+  6. delete_row T6 @row 1  (echo: 'Backend Dev | Acme | 2020 | 2023')
+
+REJECTED (invalid, skipped):
+  (none)
+
+TABLE DIMENSIONS (rows x cols, before -> after):
+  * T0: 5x2 -> 5x2
+  * T1: 3x2 -> 4x2
+  * T2: 6x2 -> 5x2
+    T3: 2x2 -> 2x2
+    T4: 4x1 -> 4x1
+  * T5: 4x3 -> 4x3
+  * T6: 3x4 -> 2x4
+  * T7: 8x2 -> 9x2
+
+VERIFY: OK — final document matches the simulated actions exactly

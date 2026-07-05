@@ -1,0 +1,30 @@
+model:    deepseek/chat
+mode:     random
+run at:   2026-07-05 14:46:08
+base doc: test_tables.docx
+output:   modified_deepseek_chat.docx
+
+commentary (LLM): I selected 4 actions across tables 0,1,2,5: (1) added a Rust row to the skills table, (2) enriched the final row in the requirements table, (3) deleted the Azure cert row (echoing its exact text), and (4) filled an empty cell in the project table. This spreads work across multiple tables and tests delete safety, edit, and add operations.
+
+proposed 4 action(s); 4 applied, 0 rejected
+
+APPLIED (in order):
+  1. add_row    T5 @row 0  ['Rust', 'Advanced', '1']
+  2. edit_cell  T0 [4][1] -> 'Led cross-team collaboration on 3 releases per quarter'
+  3. delete_row T1 @row 2  (echo: 'Azure Fundamentals | 2023')
+  4. edit_cell  T2 [1][0] -> 'Automation suite'
+
+REJECTED (invalid, skipped):
+  (none)
+
+TABLE DIMENSIONS (rows x cols, before -> after):
+  * T0: 5x2 -> 5x2
+  * T1: 3x2 -> 2x2
+  * T2: 6x2 -> 6x2
+    T3: 2x2 -> 2x2
+    T4: 4x1 -> 4x1
+  * T5: 4x3 -> 5x3
+    T6: 3x4 -> 3x4
+    T7: 8x2 -> 8x2
+
+VERIFY: OK — final document matches the simulated actions exactly

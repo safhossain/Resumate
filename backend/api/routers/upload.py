@@ -1,14 +1,93 @@
 from __future__ import annotations
 
 import html as html_mod
+import re
 from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
 
-from ..models import DocumentElement, UploadResponse
+from ..models import DocumentElement, JinjaHazard, UploadResponse
 from .. import session_store
 
 router = APIRouter()
+
+
+# ── Jinja-hazard detection ─────────────────────────────────────────
+#
+# The GUI treats uploads as plain documents and inserts placeholder tokens
+# itself. Pre-existing template delimiters in the file therefore collide with
+# the render engine (docx/txt use standard Jinja `{{ }}`; tex uses the custom
+# `((( )))` family) — they either crash the render with a TemplateSyntaxError
+# or silently vanish from the output. Detected sequences are stored on the
+# session: the frontend red-highlights them and tailoring is blocked.
+
+_JINJA_HAZARD_SEQS: dict[str, list[str]] = {
+    "docx": ["{{", "}}", "{%", "%}", "{#", "#}"],
+    "txt": ["{{", "}}", "{%", "%}", "{#", "#}"],
+    "tex": ["(((", ")))", "{%%", "%%}", "{##", "##}"],
+}
+
+
+def _hazard_pattern(file_format: str) -> re.Pattern[str]:
+    seqs = sorted(_JINJA_HAZARD_SEQS[file_format], key=len, reverse=True)
+    return re.compile("|".join(re.escape(s) for s in seqs))
+
+
+def find_jinja_hazards(text: str, file_format: str) -> list[dict]:
+    """Return merged [{start, end, text}] spans of template delimiters in *text*."""
+    spans: list[dict] = []
+    for m in _hazard_pattern(file_format).finditer(text):
+        if spans and m.start() <= spans[-1]["end"]:
+            # Contiguous delimiters (e.g. `{{{{`) merge into one span.
+            spans[-1]["end"] = max(spans[-1]["end"], m.end())
+            spans[-1]["text"] = text[spans[-1]["start"] : spans[-1]["end"]]
+        else:
+            spans.append({"start": m.start(), "end": m.end(), "text": m.group(0)})
+    return spans
+
+
+def ensure_hazard_fields(session_id: str, session: dict) -> dict:
+    """Backfill hazard fields on sessions created before hazard detection existed.
+
+    Computed once from the stored raw_text/original file, then persisted, so
+    older sessions get the same banner + tailor blocking as new uploads.
+    """
+    if "jinja_hazards" in session and "hidden_hazard_count" in session:
+        return session
+    fmt = session.get("file_format", "docx")
+    raw_text = session.get("raw_text", "")
+    hazards = find_jinja_hazards(raw_text, fmt)
+    try:
+        original = session_store.original_file_path(session_id)
+        hidden = _count_hidden_hazards(original, raw_text, fmt)
+    except Exception:
+        hidden = 0
+    return session_store.update_session(
+        session_id,
+        {"jinja_hazards": hazards, "hidden_hazard_count": hidden},
+    )
+
+
+def _count_hidden_hazards(original_path: Path, raw_text: str, file_format: str) -> int:
+    """Count delimiter sequences living outside the visible raw_text.
+
+    Only meaningful for docx. v2 raw_text covers body paragraphs and table
+    cells, but headers, footers, text boxes, and nested tables are still not
+    displayed while going through the render engine. docx2txt extracts the
+    full text, so the surplus of matches over raw_text is the hidden count.
+    """
+    if file_format != "docx":
+        return 0
+    try:
+        import docx2txt
+
+        full_text = docx2txt.process(str(original_path)) or ""
+    except Exception:
+        return 0
+    pattern = _hazard_pattern(file_format)
+    total = len(pattern.findall(full_text))
+    visible = len(pattern.findall(raw_text))
+    return max(0, total - visible)
 
 
 def _text_to_inner_html(text: str) -> str:
@@ -25,42 +104,91 @@ def _text_to_inner_html(text: str) -> str:
 # ── DOCX processing ────────────────────────────────────────────────
 
 
+def _para_extra_classes(para) -> str:
+    """Visual-only CSS classes for a paragraph (headings, bullets)."""
+    style_name = (para.style.name or "").lower()
+    extra_cls = ""
+    if "heading 1" in style_name:
+        extra_cls = " resume-h1"
+    elif "heading 2" in style_name:
+        extra_cls = " resume-h2"
+    elif "heading 3" in style_name:
+        extra_cls = " resume-h3"
+
+    # Detect bullet/numbered paragraphs via <w:numPr> — purely visual flag.
+    _WNS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    _pPr = para._p.find(f"{{{_WNS}}}pPr")
+    if _pPr is not None and _pPr.find(f"{{{_WNS}}}numPr") is not None:
+        extra_cls += " resume-bullet"
+    return extra_cls
+
+
 def _process_docx(file_path: Path) -> tuple[str, list[dict], str]:
+    """v2 docx structure: body paragraphs AND table cells, in document order.
+
+    Each offset-mapped element is one `<div data-element-id data-offset>` per
+    the offset contract (see webapp-architecture.mdc). Table cells are wrapped
+    in a real `<table>` scaffold for display, but the scaffold itself carries
+    no offsets — only the per-cell inner divs do, so highlighting/selection
+    logic treats cells exactly like paragraphs. Offsets must match
+    `docx_structure.iter_document_paragraphs` (used at template-generation
+    time): every paragraph — body or in-cell — advances the offset by
+    len(text) + 1.
+    """
     from docx import Document
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+
+    from ..docx_structure import cell_text, iter_unique_cells
 
     doc = Document(str(file_path))
     html_parts: list[str] = []
     structure: list[dict] = []
     offset = 0
+    para_i = 0
+    table_i = 0
 
-    for i, para in enumerate(doc.paragraphs):
-        text = para.text
-        inner = _text_to_inner_html(text)
+    for block in doc.iter_inner_content():
+        if isinstance(block, Paragraph):
+            text = block.text
+            elem_id = f"p_{para_i}"
+            para_i += 1
+            html_parts.append(
+                f'<div data-element-id="{elem_id}" data-offset="{offset}"'
+                f' class="resume-element{_para_extra_classes(block)}">'
+                f"{_text_to_inner_html(text)}</div>"
+            )
+            structure.append(
+                {"id": elem_id, "type": "paragraph", "text": text, "offset": offset}
+            )
+            offset += len(text) + 1  # +1 for the \n joining elements
 
-        style_name = (para.style.name or "").lower()
-        extra_cls = ""
-        if "heading 1" in style_name:
-            extra_cls = " resume-h1"
-        elif "heading 2" in style_name:
-            extra_cls = " resume-h2"
-        elif "heading 3" in style_name:
-            extra_cls = " resume-h3"
+        elif isinstance(block, Table):
+            rows_html: dict[int, list[str]] = {}
+            for ri, ci, cell in iter_unique_cells(block):
+                text = cell_text(cell)
+                elem_id = f"t{table_i}_r{ri}_c{ci}"
+                cell_div = (
+                    f'<div data-element-id="{elem_id}" data-offset="{offset}"'
+                    f' class="resume-element resume-cell">'
+                    f"{_text_to_inner_html(text)}</div>"
+                )
+                rows_html.setdefault(ri, []).append(f'<td class="resume-td">{cell_div}</td>')
+                structure.append(
+                    {
+                        "id": elem_id,
+                        "type": "table_cell",
+                        "text": text,
+                        "offset": offset,
+                    }
+                )
+                offset += len(text) + 1
 
-        # Detect bullet/numbered paragraphs via <w:numPr> — purely visual flag.
-        _WNS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-        _pPr = para._p.find(f"{{{_WNS}}}pPr")
-        if _pPr is not None and _pPr.find(f"{{{_WNS}}}numPr") is not None:
-            extra_cls += " resume-bullet"
-
-        elem_id = f"p_{i}"
-        html_parts.append(
-            f'<div data-element-id="{elem_id}" data-offset="{offset}"'
-            f' class="resume-element{extra_cls}">{inner}</div>'
-        )
-        structure.append(
-            {"id": elem_id, "type": "paragraph", "text": text, "offset": offset}
-        )
-        offset += len(text) + 1  # +1 for the \n joining paragraphs
+            body = "".join(
+                f"<tr>{''.join(cells)}</tr>" for _ri, cells in sorted(rows_html.items())
+            )
+            html_parts.append(f'<table class="resume-table"><tbody>{body}</tbody></table>')
+            table_i += 1
 
     raw_text = "\n".join(s["text"] for s in structure)
     return "\n".join(html_parts), structure, raw_text
@@ -164,6 +292,9 @@ async def upload_file(file: UploadFile = File(...)):
         shutil.rmtree(sdir, ignore_errors=True)
         raise HTTPException(500, f"Failed to process file: {exc}") from exc
 
+    jinja_hazards = find_jinja_hazards(raw_text, file_format)
+    hidden_hazard_count = _count_hidden_hazards(original_path, raw_text, file_format)
+
     now = datetime.now(timezone.utc).isoformat()
     session_data = {
         "session_id": temp_id,
@@ -179,6 +310,12 @@ async def upload_file(file: UploadFile = File(...)):
         "placeholders": {},
         "template_generated": False,
         "outputs": [],
+        "jinja_hazards": jinja_hazards,
+        "hidden_hazard_count": hidden_hazard_count,
+        # Offset-coordinate version. "v2" raw_text includes table cells (docx);
+        # sessions created before table support lack this key and keep v1
+        # (body-paragraphs-only) semantics at template-generation time.
+        "docx_structure": "v2",
     }
     session_store._save(temp_id, session_data)
 
@@ -189,4 +326,6 @@ async def upload_file(file: UploadFile = File(...)):
         document_structure=[DocumentElement(**s) for s in structure],
         file_format=file_format,
         tex_pdf_url=tex_pdf_url,
+        jinja_hazards=[JinjaHazard(**h) for h in jinja_hazards],
+        hidden_hazard_count=hidden_hazard_count,
     )

@@ -130,6 +130,30 @@ def _build_stage_diffs(base_fields: dict, stages: list[dict]) -> list[StageDiff]
     return result
 
 
+def _reject_if_jinja_hazards(session: dict) -> None:
+    """400 when the uploaded document contains pre-existing template delimiters.
+
+    Such sequences (e.g. literal ``{{ }}`` in a docx) collide with the render
+    engine: they either crash ``docxtpl``/Jinja with a TemplateSyntaxError or
+    silently drop content. The frontend greys out Tailor for these sessions;
+    this guard enforces the same server-side.
+    """
+    from .upload import ensure_hazard_fields
+
+    session = ensure_hazard_fields(session["session_id"], session)
+    visible = len(session.get("jinja_hazards") or [])
+    hidden = session.get("hidden_hazard_count") or 0
+    if visible or hidden:
+        raise HTTPException(
+            400,
+            "Document contains pre-existing template markers "
+            f"({visible} visible, {hidden} in non-displayed regions such as "
+            "headers, footers, or text boxes). These conflict with the internal "
+            "template engine, so tailoring is disabled for this session. Remove "
+            "the markers from the source document and re-upload.",
+        )
+
+
 def _handler_for(fmt: str, template_path: Path, out_dir: Path):
     if fmt == "docx":
         return DOCXf(template_path, out_dir)
@@ -166,11 +190,39 @@ def _check_pages(output_path: Path, fmt: str) -> Optional[dict]:
 # ── offset-based template generation ───────────────────────────────
 
 
-def _replace_in_docx_paragraph(para, local_start: int, local_end: int, token: str):
-    """Replace characters [local_start:local_end] in a DOCX paragraph's runs."""
-    runs = list(para.runs)
+def _effective_runs(para) -> list:
+    """All runs of a paragraph in document order, flattening hyperlink wrappers.
+
+    ``para.text`` (the basis for raw_text offsets) concatenates the paragraph's
+    ``w:r | w:hyperlink`` children in document order — but ``para.runs`` only
+    returns direct ``w:r`` children, skipping runs inside ``<w:hyperlink>``.
+    Walking ``iter_inner_content()`` and expanding each hyperlink's runs yields
+    a run sequence whose concatenated text is exactly ``para.text``, so offset
+    windowing stays aligned and hyperlinked text (emails, URLs) is replaceable.
+    The hyperlink element itself is untouched — only its display-text runs are
+    edited — so links survive template generation and rendering.
+    """
+    from docx.text.hyperlink import Hyperlink
+
+    runs: list = []
+    for item in para.iter_inner_content():
+        if isinstance(item, Hyperlink):
+            runs.extend(item.runs)
+        else:
+            runs.append(item)
+    return runs
+
+
+def _replace_in_docx_paragraph(para, local_start: int, local_end: int, token: str) -> bool:
+    """Replace characters [local_start:local_end] in a DOCX paragraph's runs.
+
+    Returns True when a replacement was made; False when the span could not be
+    mapped onto any run (callers must treat that as an error — a silent no-op
+    here previously leaked unreplaced sensitive text to the LLM).
+    """
+    runs = _effective_runs(para)
     if not runs:
-        return
+        return False
 
     cum = []
     pos = 0
@@ -188,7 +240,7 @@ def _replace_in_docx_paragraph(para, local_start: int, local_end: int, token: st
             last = i
 
     if first is None:
-        return
+        return False
 
     first_run = runs[first]
     first_rs = cum[first]
@@ -205,6 +257,46 @@ def _replace_in_docx_paragraph(para, local_start: int, local_end: int, token: st
         for i in range(first + 1, last):
             runs[i].text = ""
         last_run.text = suffix
+    return True
+
+
+def _verify_no_sensitive_leak(session: dict, template_path: Path) -> None:
+    """Backstop privacy guard: 400 when sensitive text survives templating.
+
+    Extracts the generated template's text with the same extractor that later
+    builds ``full_resume`` for the LLM (docx2txt for docx; plain read for
+    txt/tex) and fails loudly if any sensitive placeholder's captured text is
+    still present. This catches both mapping bugs and second, unmarked
+    occurrences of the same sensitive string — either would otherwise be sent
+    to the LLM.
+    """
+    sensitive = [
+        ph for ph in session["placeholders"].values() if ph["type"] == "sensitive"
+    ]
+    if not sensitive:
+        return
+
+    if session["file_format"] == "docx":
+        import docx2txt
+
+        text = docx2txt.process(str(template_path)) or ""
+    else:
+        text = template_path.read_text(encoding="utf-8")
+
+    leaked = [
+        ph["key"]
+        for ph in sensitive
+        if ph["selected_text"] and ph["selected_text"] in text
+    ]
+    if leaked:
+        raise HTTPException(
+            400,
+            "Sensitive placeholder(s) still present in the generated template: "
+            f"{', '.join(leaked)}. The captured text appears in the document "
+            "after tokenization — possibly a second, unmarked occurrence of the "
+            "same text (check tables, headers, and repeated mentions). Aborted "
+            "to avoid sending sensitive data to the LLM.",
+        )
 
 
 def _generate_template_files(session_id: str, session: dict) -> None:
@@ -234,10 +326,19 @@ def _generate_template_files(session_id: str, session: dict) -> None:
     elif fmt == "docx":
         from docx import Document
 
+        from ..docx_structure import iter_document_paragraphs
+
         shutil.copy2(original, template)
         doc = Document(str(template))
 
-        paragraphs = list(doc.paragraphs)
+        # Paragraph sequence MUST mirror the raw_text the session's offsets
+        # were computed against. v2 (sessions with table support) includes
+        # table-cell paragraphs in document order; older sessions' raw_text
+        # was body-paragraphs-only, so keep the legacy walk for them.
+        if session.get("docx_structure") == "v2":
+            paragraphs = list(iter_document_paragraphs(doc))
+        else:
+            paragraphs = list(doc.paragraphs)
         para_offsets: list[tuple[int, int]] = []
         offset = 0
         for para in paragraphs:
@@ -245,20 +346,37 @@ def _generate_template_files(session_id: str, session: dict) -> None:
             para_offsets.append((offset, offset + plen))
             offset += plen + 1
 
+        failed: list[str] = []
         for ph in sorted_phs:
             s, e = ph["start_offset"], ph["end_offset"]
             token = "{{ " + ph["key"] + " }}"
 
+            replaced = False
             for pi, (ps, pe) in enumerate(para_offsets):
                 if ps <= s < pe:
                     local_s = s - ps
                     local_e = min(e, pe) - ps
-                    _replace_in_docx_paragraph(
+                    replaced = _replace_in_docx_paragraph(
                         paragraphs[pi], local_s, local_e, token
                     )
                     break
 
+            if not replaced:
+                failed.append(ph["key"])
+
+        if failed:
+            raise HTTPException(
+                400,
+                "Couldn't insert placeholder token(s) into the document: "
+                f"{', '.join(sorted(failed))}. The selected text couldn't be "
+                "mapped back onto the document's runs. Aborted so no "
+                "placeholder is silently left untailored (or, if sensitive, "
+                "leaked to the LLM).",
+            )
+
         doc.save(str(template))
+
+    _verify_no_sensitive_leak(session, template)
 
     session_store.update_session(session_id, {"template_generated": True})
 
@@ -272,6 +390,8 @@ async def generate_template(body: GenerateTemplateRequest):
 
     if not session["placeholders"]:
         raise HTTPException(400, "No placeholders defined — mark regions first")
+
+    _reject_if_jinja_hazards(session)
 
     _generate_template_files(body.session_id, session)
     template_path = session_store.template_file_path(body.session_id)
@@ -301,6 +421,8 @@ async def tailor(req: TailorRequest):
 
     if not session["placeholders"]:
         raise HTTPException(400, "No placeholders defined")
+
+    _reject_if_jinja_hazards(session)
 
     if not session["template_generated"]:
         _generate_template_files(req.session_id, session)

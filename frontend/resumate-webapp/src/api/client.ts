@@ -18,6 +18,14 @@ export interface DocumentElement {
   offset: number
 }
 
+/** A pre-existing template-delimiter sequence found in the uploaded document
+ * (offsets into raw_text). Its presence disables tailoring for the session. */
+export interface JinjaHazard {
+  start: number
+  end: number
+  text: string
+}
+
 export interface UploadResponse {
   session_id: string
   rendered_html: string
@@ -25,6 +33,8 @@ export interface UploadResponse {
   document_structure: DocumentElement[]
   file_format: string
   tex_pdf_url: string | null
+  jinja_hazards: JinjaHazard[]
+  hidden_hazard_count: number
 }
 
 export interface PlaceholderCreate {
@@ -134,6 +144,8 @@ export interface SessionDetail {
   outputs: unknown[]
   tex_pdf_url: string | null
   acc: string
+  jinja_hazards: JinjaHazard[]
+  hidden_hazard_count: number
 }
 
 export interface ModelsResponse {

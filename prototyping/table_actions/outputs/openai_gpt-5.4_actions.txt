@@ -1,0 +1,31 @@
+model:    openai/gpt-5.4
+mode:     random
+run at:   2026-07-05 14:45:31
+base doc: test_tables.docx
+output:   modified_openai_gpt-5.4.docx
+
+commentary (LLM): I chose a mix of edits, one addition, and one deletion across four different tables to vary the operations. I also targeted different row positions, including filling a blank project row and appending a new skill entry.
+
+proposed 5 action(s); 5 applied, 0 rejected
+
+APPLIED (in order):
+  1. edit_cell  T2 [1][0] -> 'Analytics dashboard'
+  2. edit_cell  T2 [1][1] -> 'Improved reporting speed by 3x'
+  3. add_row    T5 @row 4  ['SQL', 'Advanced', '5']
+  4. delete_row T1 @row 2  (echo: 'Azure Fundamentals | 2023')
+  5. edit_cell  T6 [2][0] -> 'Senior Backend Engineer'
+
+REJECTED (invalid, skipped):
+  (none)
+
+TABLE DIMENSIONS (rows x cols, before -> after):
+    T0: 5x2 -> 5x2
+  * T1: 3x2 -> 2x2
+  * T2: 6x2 -> 6x2
+    T3: 2x2 -> 2x2
+    T4: 4x1 -> 4x1
+  * T5: 4x3 -> 5x3
+  * T6: 3x4 -> 3x4
+    T7: 8x2 -> 8x2
+
+VERIFY: OK — final document matches the simulated actions exactly

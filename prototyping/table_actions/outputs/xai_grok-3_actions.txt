@@ -1,0 +1,30 @@
+model:    xai/grok-3
+mode:     random
+run at:   2026-07-05 14:46:28
+base doc: test_tables.docx
+output:   modified_xai_grok-3.docx
+
+commentary (LLM): I performed 4 varied actions (edit, add, delete, add) across tables 0, 2 and 5 at different row positions to ensure randomness and spread while updating resume-style content.
+
+proposed 4 action(s); 4 applied, 0 rejected
+
+APPLIED (in order):
+  1. edit_cell  T0 [4][1] -> 'Led a cross-functional 5-person team'
+  2. add_row    T0 @row 5  ['DevOps practices', 'Implemented CI/CD pipelines']
+  3. delete_row T2 @row 5  (echo: ' | ')
+  4. add_row    T5 @row 2  ['Rust', 'Beginner', '1']
+
+REJECTED (invalid, skipped):
+  (none)
+
+TABLE DIMENSIONS (rows x cols, before -> after):
+  * T0: 5x2 -> 6x2
+    T1: 3x2 -> 3x2
+  * T2: 6x2 -> 5x2
+    T3: 2x2 -> 2x2
+    T4: 4x1 -> 4x1
+  * T5: 4x3 -> 5x3
+    T6: 3x4 -> 3x4
+    T7: 8x2 -> 8x2
+
+VERIFY: OK — final document matches the simulated actions exactly

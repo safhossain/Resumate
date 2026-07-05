@@ -15,11 +15,22 @@ const moddegOptions = [
 ]
 
 const canTailor = computed(
-  () => session.hasSession && session.placeholderList.length > 0 && pipeline.jobPosting.trim().length > 0,
+  () =>
+    session.hasSession &&
+    !session.hasJinjaHazards &&
+    session.placeholderList.length > 0 &&
+    pipeline.jobPosting.trim().length > 0,
 )
 
 const disabledReason = computed(() => {
   if (pipeline.isTailoring) return 'Tailoring in progress…'
+  if (session.hasSession && session.hasJinjaHazards) {
+    return (
+      'Tailoring is disabled: this document contains template markers ' +
+      '({{ }}, {% %}, {# #} or .tex equivalents) that conflict with the ' +
+      'internal template engine. Remove them and re-upload.'
+    )
+  }
   const missing: string[] = []
   if (!session.hasSession) missing.push('upload a resume')
   if (!session.placeholderList.length) missing.push('add at least one placeholder')

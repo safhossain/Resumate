@@ -3,7 +3,7 @@ import { ref, watch, nextTick, computed, onMounted, onUnmounted } from 'vue'
 import { useSessionStore } from '../stores/session'
 import { usePipelineStore } from '../stores/pipeline'
 import { sanitizeKey } from '../stores/session'
-import type { PlaceholderResponse } from '../api/client'
+import type { JinjaHazard, PlaceholderResponse } from '../api/client'
 
 const session = useSessionStore()
 const pipeline = usePipelineStore()
@@ -683,38 +683,61 @@ function textToInnerHtml(s: string): string {
   return h
 }
 
+/** Flat highlight segment: a placeholder span or a Jinja-hazard span.
+ * Both only *wrap* text — the in-element character stream stays byte-equal
+ * to raw_text, which the offset mapping depends on. */
+type HighlightSegment = {
+  start: number
+  end: number
+  kind: 'ph' | 'hazard'
+  ph?: PlaceholderResponse
+}
+
 function buildHighlightedContent(
   elementText: string,
   elementOffset: number,
   phs: PlaceholderResponse[],
+  hazards: JinjaHazard[],
 ): string {
-  const overlapping = phs
-    .filter(
-      (ph) =>
-        ph.start_offset < elementOffset + elementText.length &&
-        ph.end_offset > elementOffset,
-    )
-    .sort((a, b) => a.start_offset - b.start_offset)
+  const elEnd = elementOffset + elementText.length
+  const segments: HighlightSegment[] = [
+    ...phs.map((ph) => ({
+      start: ph.start_offset,
+      end: ph.end_offset,
+      kind: 'ph' as const,
+      ph,
+    })),
+    ...hazards.map((h) => ({ start: h.start, end: h.end, kind: 'hazard' as const })),
+  ]
+    .filter((s) => s.start < elEnd && s.end > elementOffset)
+    // On a start tie, placeholders win so they keep their full span.
+    .sort((a, b) => a.start - b.start || (a.kind === 'ph' ? -1 : 1))
 
-  if (!overlapping.length) return textToInnerHtml(elementText) || '&nbsp;'
+  if (!segments.length) return textToInnerHtml(elementText) || '&nbsp;'
 
   let result = ''
   let pos = 0
 
-  for (const ph of overlapping) {
+  for (const seg of segments) {
     // Clamp to `pos` so a (transient, drag-preview) overlap with an
-    // earlier placeholder never duplicates characters — the earlier one
+    // earlier segment never duplicates characters — the earlier one
     // already consumed the shared region.
-    const localStart = Math.max(pos, Math.max(0, ph.start_offset - elementOffset))
-    const localEnd = Math.min(elementText.length, ph.end_offset - elementOffset)
+    const localStart = Math.max(pos, Math.max(0, seg.start - elementOffset))
+    const localEnd = Math.min(elementText.length, seg.end - elementOffset)
     if (localEnd <= localStart) continue
 
     if (localStart > pos) {
       result += textToInnerHtml(elementText.slice(pos, localStart))
     }
 
-    const cls = ph.type === 'tailor' ? 'placeholder-tailor-inline' : 'placeholder-sensitive-inline'
-    result += `<span class="${cls}" data-ph-key="${escapeHtml(ph.key)}">`
+    if (seg.kind === 'ph' && seg.ph) {
+      const cls =
+        seg.ph.type === 'tailor' ? 'placeholder-tailor-inline' : 'placeholder-sensitive-inline'
+      result += `<span class="${cls}" data-ph-key="${escapeHtml(seg.ph.key)}">`
+    } else {
+      result +=
+        '<span class="jinja-hazard-inline" title="Template marker — conflicts with the internal template engine; tailoring is disabled">'
+    }
     result += textToInnerHtml(elementText.slice(localStart, localEnd))
     result += '</span>'
 
@@ -752,7 +775,12 @@ function applyHighlights() {
     const structElem = session.documentStructure.find((e) => e.id === elemId)
     if (!structElem) return
 
-    el.innerHTML = buildHighlightedContent(structElem.text, elOffset, phList)
+    el.innerHTML = buildHighlightedContent(
+      structElem.text,
+      elOffset,
+      phList,
+      session.jinjaHazards,
+    )
   })
 }
 
@@ -840,6 +868,34 @@ watch(
       @mouseleave="onViewerMouseLeave"
       @contextmenu="onViewerContextMenu"
     >
+    <!-- Jinja-hazard warning banner (sticky so it stays visible while scrolling) -->
+    <div
+      v-if="session.hasSession && session.hasJinjaHazards"
+      class="sticky top-0 z-40 mx-4 mt-3 rounded-lg border border-red-800/70 bg-red-950/95 backdrop-blur px-4 py-2.5 shadow-lg flex items-start gap-2.5"
+      role="alert"
+    >
+      <span
+        class="flex-shrink-0 w-4 h-4 mt-0.5 rounded-full border border-red-400/60 text-red-300 flex items-center justify-center text-[9px] font-semibold font-sans"
+        aria-hidden="true"
+      >!</span>
+      <div class="text-[11px] leading-relaxed text-red-200">
+        <p>
+          <b class="text-red-300">This document contains template markers</b>
+          (<code v-pre class="font-mono text-red-300">{{ }}</code>,
+          <code v-pre class="font-mono text-red-300">{% %}</code>,
+          <code v-pre class="font-mono text-red-300">{# #}</code> — or their .tex
+          equivalents), <b class="text-red-300">highlighted in red</b> below.
+          They conflict with the internal template engine, so
+          <b class="text-red-300">Tailor Resume is disabled</b> for this session.
+          Remove the markers from the source document and re-upload.
+        </p>
+        <p v-if="session.hiddenHazardCount > 0" class="mt-1 text-red-300/90">
+          {{ session.hiddenHazardCount }} additional marker{{ session.hiddenHazardCount === 1 ? '' : 's' }}
+          found in regions this viewer doesn't display (e.g. headers, footers, or text boxes).
+        </p>
+      </div>
+    </div>
+
     <!-- empty state -->
     <div
       v-if="!session.hasSession"

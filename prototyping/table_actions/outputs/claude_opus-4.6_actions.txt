@@ -1,0 +1,31 @@
+model:    claude/opus-4.6
+mode:     random
+run at:   2026-07-05 14:45:15
+base doc: test_tables.docx
+output:   modified_claude_opus-4.6.docx
+
+commentary (LLM): Spread actions across tables 1, 2, 4, 5, and 7. Deleted an empty spacer row in table 2, added a new certification to table 1, upgraded Go skill level in table 5, removed the on-call row from table 7, and appended a new highlight to table 4.
+
+proposed 5 action(s); 5 applied, 0 rejected
+
+APPLIED (in order):
+  1. delete_row T2 @row 3  (echo: ' | ')
+  2. add_row    T1 @row 3  ['Google Cloud Professional', '2025']
+  3. edit_cell  T5 [3][1] -> 'Advanced'
+  4. delete_row T7 @row 6  (echo: 'On-call | 2 years in rotation')
+  5. add_row    T4 @row 4  ['Automated release pipelines for 3 product lines']
+
+REJECTED (invalid, skipped):
+  (none)
+
+TABLE DIMENSIONS (rows x cols, before -> after):
+    T0: 5x2 -> 5x2
+  * T1: 3x2 -> 4x2
+  * T2: 6x2 -> 5x2
+    T3: 2x2 -> 2x2
+  * T4: 4x1 -> 5x1
+  * T5: 4x3 -> 4x3
+    T6: 3x4 -> 3x4
+  * T7: 8x2 -> 7x2
+
+VERIFY: OK — final document matches the simulated actions exactly
