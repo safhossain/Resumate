@@ -8,6 +8,14 @@ import type { JinjaHazard, PlaceholderResponse } from '../api/client'
 const session = useSessionStore()
 const pipeline = usePipelineStore()
 
+/** How-to-use right pane: default expanded; slides off to the right when minimized. */
+const howToUseOpen = ref(true)
+
+watch(() => session.hasSession, (has, prev) => {
+  // Home / reset → restore the initial expanded help pane
+  if (!has && prev) howToUseOpen.value = true
+})
+
 const viewerEl = ref<HTMLDivElement | null>(null)
 const contentEl = ref<HTMLDivElement | null>(null)
 const popoverEl = ref<HTMLDivElement | null>(null)
@@ -871,7 +879,7 @@ watch(
 </script>
 
 <template>
-  <div class="flex h-full bg-gray-900">
+  <div class="relative flex h-full bg-gray-900">
     <!-- rendered resume — independent vertical scroll -->
     <div
       class="relative flex-1 min-w-0 overflow-auto"
@@ -1138,14 +1146,47 @@ watch(
     </template>
     </div>
 
-    <!-- how-to-use sidebar — independent vertical scroll -->
-    <div
-      v-if="session.hasSession"
-      class="w-56 flex-shrink-0 overflow-y-auto border-l border-gray-800 p-4"
+    <!-- expand tab (visible when how-to pane is minimized) -->
+    <button
+      v-if="!howToUseOpen"
+      type="button"
+      class="absolute right-0 top-1/2 z-30 -translate-y-1/2 flex items-center gap-1 rounded-l-md border border-r-0 border-gray-700 bg-gray-800/95 px-1.5 py-2.5 text-[10px] font-semibold uppercase tracking-wider text-gray-400 shadow-lg backdrop-blur transition-colors hover:bg-gray-700 hover:text-gray-200"
+      title="Show how to use"
+      aria-label="Show how to use panel"
+      @click="howToUseOpen = true"
     >
+      <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <polyline points="15 18 9 12 15 6" />
+      </svg>
+      <span class="[writing-mode:vertical-rl] rotate-180">Help</span>
+    </button>
+
+    <!-- how-to-use sidebar — always visible; slides out/in from the right -->
+    <div
+      class="flex-shrink-0 overflow-hidden transition-[width] duration-300 ease-in-out"
+      :class="howToUseOpen ? 'w-56 border-l border-gray-800' : 'w-0 border-l-0'"
+    >
+      <div
+        class="h-full w-56 overflow-y-auto p-4 transition-transform duration-300 ease-in-out"
+        :class="howToUseOpen ? 'translate-x-0' : 'translate-x-full'"
+      >
       <div class="rounded-lg bg-gray-800/50 border border-gray-700/50 p-3">
-        <p class="text-[11px] font-semibold text-gray-400 uppercase tracking-wider mb-2">How to use</p>
+        <div class="mb-2 flex items-center justify-between gap-2">
+          <p class="text-[11px] font-semibold text-gray-400 uppercase tracking-wider">How to use</p>
+          <button
+            type="button"
+            class="flex-shrink-0 rounded p-0.5 text-gray-500 transition-colors hover:bg-gray-700/60 hover:text-gray-300"
+            title="Minimize help panel"
+            aria-label="Minimize how to use panel"
+            @click="howToUseOpen = false"
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="9 18 15 12 9 6" />
+            </svg>
+          </button>
+        </div>
         <ol class="text-[11px] text-gray-500 space-y-1.5 list-decimal list-inside leading-relaxed">
+          <li>Upload a <b class="text-gray-300">.docx</b>, <b class="text-gray-300">.txt</b>, or <b class="text-gray-300">.tex</b> resume in the left panel, or open a <b class="text-gray-300">saved session</b>.</li>
           <li><span class="text-blue-400">Highlight</span> text to mark as a <b class="text-blue-400">tailor</b> (LLM rewrites) or <b class="text-amber-400">sensitive</b> (local-only) placeholder.</li>
           <li>Paste the <b class="text-gray-300">job posting</b> in the left panel.</li>
           <li>Pick model &amp; settings in the top bar.</li>
@@ -1243,6 +1284,7 @@ watch(
           >!</span>
           <span><b class="text-amber-500">.tex files:</b> avoid selecting text that starts or ends mid-brace (e.g. selecting only part of <b class="text-amber-400/80">\textbf{word}</b>). Imbalanced <b class="text-amber-400/80">{ }</b> in a placeholder value can break LaTeX compilation. An amber warning appears if a selection looks risky.</span>
         </p>
+      </div>
       </div>
     </div>
   </div>

@@ -40,11 +40,24 @@ const disabledReason = computed(() => {
   if (!missing.length) return ''
   return 'To tailor: ' + missing.join(', and ') + '.'
 })
+
+/** Return to the initial no-session view (does not delete saved sessions on disk). */
+function goHome() {
+  pipeline.reset()
+  session.reset()
+}
 </script>
 
 <template>
   <header class="flex items-center gap-4 px-5 py-2.5 bg-gray-900 border-b border-gray-800 flex-shrink-0">
-    <span class="text-lg font-bold tracking-tight text-blue-400 mr-4 select-none">Resumate</span>
+    <button
+      type="button"
+      class="text-lg font-bold tracking-tight text-blue-400 mr-4 select-none cursor-pointer rounded px-0.5 transition-colors hover:text-blue-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
+      title="Back to start (clear current session)"
+      @click="goHome"
+    >
+      Resumate
+    </button>
 
     <!-- model -->
     <label class="flex items-center gap-1.5 text-xs text-gray-400">

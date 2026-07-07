@@ -33,7 +33,7 @@ export const usePipelineStore = defineStore('pipeline', () => {
 
   /* ── cover-letter pipeline state ────────────────────────────────── */
   /** Auto-Generate-CoverLetter checkbox: start CL generation after every RO. */
-  const autoGenCl = ref(false)
+  const autoGenCl = ref(true)
   /** CoverLetter-Page-Constraints (docx/tex uploads only; txt has no pages). */
   const clPages = ref<number | null>(null)
   const isGeneratingCl = ref(false)

@@ -62,17 +62,31 @@ _LATEX_ESC: Dict[str, str] = {
     '~':  r'\textasciitilde{}',
     '^':  r'\^{}',
 }
-_LATEX_ESC_RE = re.compile(
-    '(' + '|'.join(re.escape(c) for c in ['\\', '&', '%', '$', '#', '_', '{', '}', '~', '^']) + ')'
+
+# Idempotent tokenizer: an already-escaped symbol (e.g. `\#` in a value that
+# came from .tex source) is passed through untouched; only BARE specials are
+# escaped. Without this, `C\#` double-escapes into `C\textbackslash{}\#`
+# (the backslash matched first and became \textbackslash{}).
+_LATEX_TOKEN_RE = re.compile(
+    r'(?P<esc>\\[#$%&_{}])'        # already-escaped symbol: keep as-is
+    r'|(?P<bare>[\\&%$#_{}~^])'    # bare special char: escape
 )
 
 
 def _escape_latex_str(s: str) -> str:
     # Skip values that already contain LaTeX control sequences (e.g. \href,
-    # \textbf) — those values ARE LaTeX source and must not be mangled.
+    # \textbf) — those values ARE LaTeX source and must not be mangled
+    # (their braces are structural and must not become \{ \}).
     if _LATEX_CTRL_RE.search(s):
         return s
-    return _LATEX_ESC_RE.sub(lambda m: _LATEX_ESC[m.group(1)], s)
+
+    def repl(m: re.Match) -> str:
+        esc = m.group('esc')
+        if esc is not None:
+            return esc
+        return _LATEX_ESC[m.group('bare')]
+
+    return _LATEX_TOKEN_RE.sub(repl, s)
 
 
 def escape_latex(ctx: Any) -> Any:
