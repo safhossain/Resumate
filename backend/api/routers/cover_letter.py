@@ -1,0 +1,525 @@
+"""Generate-CoverLetter endpoints: upload/remove the cover-letter document
+and run the generation pipeline (template mode or freeform .txt fallback).
+
+Design decisions (see Generate-CoverLetter plan + discussion):
+- The cover letter is a sub-document slot on the resume session — shared
+  posting/model/faux, one save/load. mod_deg does NOT apply to cover letters.
+- Generation always bases itself on a specific resume output; the tailored
+  resume is passed to the LLM with sensitive tokens masked as [MARKERS].
+- Table actions (add/delete rows, edit cells) are wired for docx cover
+  letters only — the flagship use case is a requirement↔skills table.
+  Actions are validated against the template's table state (placeholder-cell
+  guard included) and applied AFTER docxtpl rendering (order proven in the
+  table-actions prototype).
+- Page constraints (docx/tex uploads only): up to 2 automatic retries — no
+  manual retries for cover letters. txt has no pages.
+- Failure isolation: CL runs never touch resume outputs; resume retries never
+  delete CL outputs (separate outputs_cl/ directory) — they only mark the CL
+  stale.
+"""
+
+from __future__ import annotations
+
+import html as html_mod
+import re
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+
+from backend.constants import REMOVE_SENTINEL
+from backend.llm_integration.COVER_LETTER_CALL import CL_CALL_FREEFORM, CL_CALL_TEMPLATE
+from backend.llm_integration.LLM_CALL import DEFAULT_MODEL, MODELS
+from backend.pipeline import build_context, build_run_meta, page_info_for
+
+from ..locks import locked_endpoint
+from ..models import (
+    ChangeLogEntry,
+    CoverLetterGenerateRequest,
+    CoverLetterInfo,
+    CoverLetterResponse,
+    CoverLetterUploadResponse,
+    PageInfoResponse,
+    TableActionLogEntry,
+)
+from ..preview import render_preview_html
+from .. import session_store, table_actions
+from .tailor import (
+    _build_stage_diffs,
+    _generate_template_files,
+    _handler_class,
+    _handler_for,
+    _normalize_tex_values,
+    _split_placeholder_dicts,
+)
+from .upload import _count_hidden_hazards, _process_docx, _process_lines, find_jinja_hazards
+
+router = APIRouter()
+
+# Total LLM calls per generation run: 1 initial + up to 2 automatic retries.
+_MAX_AUTO_RETRIES = 2
+
+
+# ── upload / remove ─────────────────────────────────────────────────
+
+
+@router.post("/cover-letter/upload", response_model=CoverLetterUploadResponse)
+async def upload_cover_letter(session_id: str = Form(...), file: UploadFile = File(...)):
+    try:
+        session = session_store.get_session(session_id)
+    except FileNotFoundError:
+        raise HTTPException(404, "Session not found")
+
+    filename = file.filename or "cover_letter"
+    suffix = Path(filename).suffix.lower()
+    if suffix not in (".docx", ".txt", ".tex"):
+        raise HTTPException(
+            400, f"Unsupported file type: {suffix}. Accepted: .docx, .txt, .tex"
+        )
+    file_format = {".docx": "docx", ".txt": "txt", ".tex": "tex"}[suffix]
+
+    sdir = session_store.SESSIONS_DIR / session_id
+    original_path = sdir / f"cl_original{suffix}"
+    content = await file.read()
+    with open(original_path, "wb") as f:
+        f.write(content)
+
+    tex_pdf_url: str | None = None
+    try:
+        if file_format == "docx":
+            rendered_html, structure, raw_text = _process_docx(original_path)
+        elif file_format == "txt":
+            rendered_html, structure, raw_text = _process_lines(original_path)
+        else:
+            rendered_html, structure, raw_text = _process_lines(
+                original_path, extra_class="tex-line"
+            )
+    except Exception as exc:
+        original_path.unlink(missing_ok=True)
+        raise HTTPException(500, f"Failed to process file: {exc}") from exc
+
+    jinja_hazards = find_jinja_hazards(raw_text, file_format)
+    hidden_hazard_count = _count_hidden_hazards(original_path, raw_text, file_format)
+
+    cl_data = {
+        "uploaded": True,
+        "file_format": file_format,
+        "original_filename": filename,
+        "rendered_html": rendered_html,
+        "raw_text": raw_text,
+        "document_structure": structure,
+        "placeholders": {},
+        "template_generated": False,
+        "outputs": [],
+        "jinja_hazards": jinja_hazards,
+        "hidden_hazard_count": hidden_hazard_count,
+        "tex_pdf_url": tex_pdf_url,
+        "stale": False,
+        "docx_structure": "v2",
+    }
+    session_store.set_cover_letter(session_id, cl_data)
+    _ = session  # loaded only to 404 early on bad session ids
+
+    return CoverLetterUploadResponse(
+        session_id=session_id, cover_letter=CoverLetterInfo(**cl_data)
+    )
+
+
+@router.delete("/cover-letter/{session_id}")
+async def remove_cover_letter(session_id: str):
+    try:
+        session_store.get_session(session_id)
+    except FileNotFoundError:
+        raise HTTPException(404, "Session not found")
+    session_store.remove_cover_letter(session_id)
+    return {"ok": True}
+
+
+# ── generation helpers ──────────────────────────────────────────────
+
+
+def _marker_for(key: str) -> str:
+    return f"[{key.upper()}]"
+
+
+def _masked_resume_text(session_id: str, session: dict, resume_output: dict) -> str:
+    """The tailored resume as text, with sensitive tokens masked.
+
+    Reads the resume *template* (tokens visible), substitutes each tailor
+    token with its tailored value from the resume output, and each sensitive
+    token with a neutral ``[MARKER]`` — so the LLM sees the real tailored
+    content but never a sensitive value.
+    """
+    fmt = session["file_format"]
+    template_path = session_store.template_file_path(session_id)
+    handler = _handler_for(fmt, template_path, session_store.output_dir(session_id))
+    text = handler.get_resume_str()
+
+    mod_fields = resume_output.get("mod_fields") or {}
+    for key, ph in session["placeholders"].items():
+        if ph["type"] == "tailor":
+            value = mod_fields.get(key, ph["selected_text"])
+            if value == REMOVE_SENTINEL:
+                value = ""
+        else:
+            value = _marker_for(key)
+        if fmt == "tex":
+            pattern = r"\(\(\(\s*" + re.escape(key) + r"\s*\)\)\)"
+        else:
+            pattern = r"\{\{\s*" + re.escape(key) + r"\s*\}\}"
+        text = re.sub(pattern, value.replace("\\", "\\\\"), text)
+    return text
+
+
+def _resume_output_or_400(session_id: str, output_id: str) -> dict:
+    out = session_store.get_output(session_id, output_id)
+    if out is None:
+        raise HTTPException(404, "Resume output not found")
+    if out.get("render_error"):
+        raise HTTPException(
+            400, "The selected resume output failed to render — retry the resume first."
+        )
+    return out
+
+
+def _reject_cl_hazards(cl: dict) -> None:
+    visible = len(cl.get("jinja_hazards") or [])
+    hidden = cl.get("hidden_hazard_count") or 0
+    if visible or hidden:
+        raise HTTPException(
+            400,
+            "The uploaded cover letter contains pre-existing template markers "
+            f"({visible} visible, {hidden} hidden). They conflict with the "
+            "internal template engine — remove them and re-upload.",
+        )
+
+
+def _txt_preview(text: str) -> str:
+    return f'<pre style="white-space:pre-wrap;">{html_mod.escape(text)}</pre>'
+
+
+# ── generate ────────────────────────────────────────────────────────
+
+
+@router.post("/cover-letter/generate", response_model=CoverLetterResponse)
+@locked_endpoint("cover_letter")
+async def generate_cover_letter(req: CoverLetterGenerateRequest):
+    try:
+        session = session_store.get_session(req.session_id)
+    except FileNotFoundError:
+        raise HTTPException(404, "Session not found")
+
+    resume_output = _resume_output_or_400(req.session_id, req.output_id)
+
+    model = resume_output.get("model") or DEFAULT_MODEL
+    if model not in MODELS:
+        model = DEFAULT_MODEL
+    faux = bool(resume_output.get("faux"))
+    job_posting = resume_output.get("job_posting") or ""
+    acc = resume_output.get("acc") or ""
+
+    masked_resume = _masked_resume_text(req.session_id, session, resume_output)
+
+    cl = session.get("cover_letter")
+    if cl and cl.get("uploaded"):
+        return _generate_template_mode(
+            req, session, cl, model=model, faux=faux,
+            job_posting=job_posting, acc=acc, masked_resume=masked_resume,
+        )
+    return _generate_freeform_mode(
+        req, session, model=model, faux=faux,
+        job_posting=job_posting, acc=acc, masked_resume=masked_resume,
+    )
+
+
+def _generate_template_mode(
+    req: CoverLetterGenerateRequest,
+    session: dict,
+    cl: dict,
+    *,
+    model: str,
+    faux: bool,
+    job_posting: str,
+    acc: str,
+    masked_resume: str,
+) -> CoverLetterResponse:
+    _reject_cl_hazards(cl)
+
+    fmt = cl["file_format"]
+    session_id = req.session_id
+
+    if not cl.get("template_generated"):
+        _generate_template_files(session_id, session, doc="cover_letter")
+    template_path = session_store.template_file_path(session_id, doc="cover_letter")
+    out_dir = session_store.cl_output_dir(session_id)
+
+    fields, sensitive_fields = _split_placeholder_dicts(cl["placeholders"])
+    handler = _handler_for(fmt, template_path, out_dir)
+    cl_full_text = handler.get_resume_str()
+
+    # Table actions: docx only, and only when the document actually has tables.
+    pre_state: list[dict] | None = None
+    if fmt == "docx":
+        state = table_actions.extract_state(template_path)
+        pre_state = state if state else None
+
+    # Page constraints only exist for paged formats.
+    pages = req.pages if fmt in ("docx", "tex") else None
+
+    payload = {
+        "cover_letter": cl_full_text,
+        "placeholders": fields,
+        "tailored_resume": masked_resume,
+        "job_posting": job_posting,
+        "acc": acc,
+        "faux": faux,
+    }
+
+    run_ts = int(time.time())
+    output_id = uuid.uuid4().hex[:8]
+    run_meta = build_run_meta(
+        model=model, posting="web-cl", mod_deg_value="na", faux=faux, timestamp=run_ts,
+    )
+
+    changes_log: list[ChangeLogEntry] = []
+    action_log: list[TableActionLogEntry] = []
+    base_fields = dict(fields)
+    stages: list[dict] = []
+
+    output_path: Path | None = None
+    page_info_resp: PageInfoResponse | None = None
+    mod_fields: dict = {}
+    retry_count = 0
+
+    attempt = 0
+    retry_info: dict | None = None
+    while True:
+        resp = CL_CALL_TEMPLATE(
+            payload, model=model, page_hint=pages,
+            table_state=pre_state, retry_info=retry_info,
+        )
+        mod_fields = resp.get("placeholders") or {}
+        # Guard: only accept known keys, fill any the LLM dropped.
+        mod_fields = {k: mod_fields.get(k, v) for k, v in fields.items()}
+        if fmt == "tex":
+            mod_fields = _normalize_tex_values(mod_fields, fields)
+
+        proposed_actions = resp.get("actions") or []
+        valid_actions: list[dict] = []
+        action_log = []
+        if pre_state is not None and proposed_actions:
+            vr = table_actions.validate_actions(proposed_actions, pre_state)
+            valid_actions = vr.valid
+            for a in vr.valid:
+                action_log.append(TableActionLogEntry(
+                    description=table_actions.describe_action(a), status="applied",
+                ))
+            for a, reason in vr.rejected:
+                action_log.append(TableActionLogEntry(
+                    description=table_actions.describe_action(a),
+                    status="rejected",
+                    reason=reason,
+                ))
+
+        stage = "initial" if attempt == 0 else "auto_retry"
+        label = (
+            "Cover letter — initial generation" if attempt == 0
+            else f"Cover letter — page-fit retry #{attempt}"
+        )
+        changes_log.append(ChangeLogEntry(stage=stage, label=label, text=resp.get("changes_made", "")))
+        stages.append({"stage": stage, "label": label, "fields": dict(mod_fields)})
+
+        clean_ctx = build_context(mod_fields, sensitive_fields)
+        attempt_handler = _handler_for(fmt, template_path, out_dir)
+        suffix = "" if attempt == 0 else f"_retry{attempt}"
+        try:
+            output_path = attempt_handler.post_llm_process(
+                clean_ctx, metadata={**run_meta, "suffix": suffix},
+            )
+        except RuntimeError as exc:
+            raise HTTPException(500, f"Cover letter render failed: {exc}")
+
+        # Table actions are applied AFTER rendering (template tokens must be
+        # resolved first — proven order from the prototype).
+        if valid_actions:
+            table_actions.apply_actions_to_file(output_path, valid_actions)
+
+        if not pages:
+            break
+        pi = page_info_for(_handler_class(fmt), output_path)
+        if pi is None:
+            break
+        within = pi["page_count"] <= pages
+        page_info_resp = PageInfoResponse(
+            page_count=pi["page_count"],
+            last_page_fill_pct=pi["last_page_fill_pct"],
+            target_pages=pages,
+            within_target=within,
+        )
+        changes_log[-1].page_count = pi["page_count"]
+        changes_log[-1].target_pages = pages
+        if within or attempt >= _MAX_AUTO_RETRIES:
+            break
+
+        attempt += 1
+        retry_count = attempt
+        retry_info = {
+            "attempt": attempt,
+            "max_attempts": _MAX_AUTO_RETRIES,
+            "actual_pages": pi["page_count"],
+            "target_pages": pages,
+            "last_page_fill_pct": pi["last_page_fill_pct"],
+        }
+        # Feed the LLM its own previous values so it trims from there.
+        payload = {**payload, "placeholders": mod_fields}
+
+    preview_html = render_preview_html(output_path, fmt)
+
+    output_info = {
+        "output_id": output_id,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "kind": "cover_letter",
+        "mode": "template",
+        "file_format": fmt,
+        "file_path": str(output_path),
+        "based_on_output_id": req.output_id,
+        "mod_fields": mod_fields,
+        "model": model,
+        "faux": faux,
+        "pages": pages,
+        "retry_count": retry_count,
+        "page_info": page_info_resp.model_dump() if page_info_resp else None,
+        "changes_log": [e.model_dump() for e in changes_log],
+        "table_actions": [a.model_dump() for a in action_log],
+        "base_fields": base_fields,
+        "stages": stages,
+    }
+    session_store.add_cl_output(req.session_id, output_info)
+
+    return CoverLetterResponse(
+        output_id=output_id,
+        mode="template",
+        file_format=fmt,
+        preview_html=preview_html,
+        download_url=f"/api/output/{req.session_id}/{output_id}/download",
+        page_info=page_info_resp,
+        retry_count=retry_count,
+        changes_made=changes_log[-1].text if changes_log else None,
+        changes_log=changes_log,
+        stage_diffs=_build_stage_diffs(base_fields, stages),
+        table_actions=action_log,
+        based_on_output_id=req.output_id,
+        stale=False,
+    )
+
+
+def _generate_freeform_mode(
+    req: CoverLetterGenerateRequest,
+    session: dict,
+    *,
+    model: str,
+    faux: bool,
+    job_posting: str,
+    acc: str,
+    masked_resume: str,
+) -> CoverLetterResponse:
+    """No uploaded cover letter → LLM writes a fresh plain-text letter.
+
+    The LLM never sees personal details: it writes neutral markers (one per
+    sensitive resume placeholder) that are substituted locally afterwards.
+    """
+    session_id = req.session_id
+
+    sensitive_phs = {
+        k: ph for k, ph in session["placeholders"].items() if ph["type"] == "sensitive"
+    }
+    markers = [_marker_for(k) for k in sensitive_phs]
+
+    payload = {
+        "tailored_resume": masked_resume,
+        "job_posting": job_posting,
+        "acc": acc,
+        "faux": faux,
+    }
+    resp = CL_CALL_FREEFORM(payload, markers, model=model)
+    letter = resp.get("cover_letter_text") or ""
+    if not letter.strip():
+        raise HTTPException(502, "LLM returned an empty cover letter")
+
+    # Local substitution of neutral markers with the real sensitive values.
+    for key, ph in sensitive_phs.items():
+        value = ph.get("value") or ph["selected_text"]
+        letter = letter.replace(_marker_for(key), value)
+
+    out_dir = session_store.cl_output_dir(session_id)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    run_ts = int(time.time())
+    output_id = uuid.uuid4().hex[:8]
+    model_tag = model.replace("/", "-")
+    output_path = out_dir / f"cover_letter_{model_tag}_{run_ts}.txt"
+    output_path.write_text(letter, encoding="utf-8")
+
+    changes_log = [
+        ChangeLogEntry(
+            stage="initial",
+            label="Cover letter — generated from scratch (.txt)",
+            text=resp.get("changes_made", ""),
+        )
+    ]
+
+    # Ensure a cover_letter slot exists to hold outputs (freeform: no source doc).
+    if not session.get("cover_letter"):
+        session_store.set_cover_letter(session_id, {
+            "uploaded": False,
+            "file_format": "txt",
+            "original_filename": None,
+            "rendered_html": "",
+            "raw_text": "",
+            "document_structure": [],
+            "placeholders": {},
+            "template_generated": False,
+            "outputs": [],
+            "jinja_hazards": [],
+            "hidden_hazard_count": 0,
+            "tex_pdf_url": None,
+            "stale": False,
+        })
+
+    output_info = {
+        "output_id": output_id,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "kind": "cover_letter",
+        "mode": "freeform",
+        "file_format": "txt",
+        "file_path": str(output_path),
+        "based_on_output_id": req.output_id,
+        "mod_fields": {},
+        "model": model,
+        "faux": faux,
+        "pages": None,
+        "retry_count": 0,
+        "page_info": None,
+        "changes_log": [e.model_dump() for e in changes_log],
+        "table_actions": [],
+        "base_fields": {},
+        "stages": [],
+    }
+    session_store.add_cl_output(session_id, output_info)
+
+    return CoverLetterResponse(
+        output_id=output_id,
+        mode="freeform",
+        file_format="txt",
+        preview_html=_txt_preview(letter),
+        download_url=f"/api/output/{session_id}/{output_id}/download",
+        page_info=None,
+        retry_count=0,
+        changes_made=resp.get("changes_made") or None,
+        changes_log=changes_log,
+        stage_diffs=[],
+        table_actions=[],
+        based_on_output_id=req.output_id,
+        stale=False,
+    )

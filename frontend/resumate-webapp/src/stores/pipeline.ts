@@ -1,11 +1,12 @@
 import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
-import type { TailorResponse, ModelsResponse } from '../api/client'
+import type { TailorResponse, ModelsResponse, CoverLetterResponse } from '../api/client'
 import {
   tailorResume as apiTailor,
   retryTailor as apiRetry,
   fetchModels as apiFetchModels,
   updateSessionAcc as apiUpdateAcc,
+  generateCoverLetter as apiGenerateCl,
 } from '../api/client'
 import { useSessionStore } from './session'
 
@@ -29,6 +30,15 @@ export const usePipelineStore = defineStore('pipeline', () => {
   const isRetrying = ref(false)
   const latestOutput = ref<TailorResponse | null>(null)
   const error = ref<string | null>(null)
+
+  /* ── cover-letter pipeline state ────────────────────────────────── */
+  /** Auto-Generate-CoverLetter checkbox: start CL generation after every RO. */
+  const autoGenCl = ref(false)
+  /** CoverLetter-Page-Constraints (docx/tex uploads only; txt has no pages). */
+  const clPages = ref<number | null>(null)
+  const isGeneratingCl = ref(false)
+  const latestClOutput = ref<CoverLetterResponse | null>(null)
+  const clError = ref<string | null>(null)
 
   /* ── actions ────────────────────────────────────────────────────── */
 
@@ -57,8 +67,10 @@ export const usePipelineStore = defineStore('pipeline', () => {
   async function tailor() {
     const session = useSessionStore()
     if (!session.sessionId) return
+    if (isGeneratingCl.value) return // two-way blocking with CL generation
     error.value = null
     isTailoring.value = true
+    let ok = false
     try {
       latestOutput.value = await apiTailor({
         session_id: session.sessionId,
@@ -69,27 +81,71 @@ export const usePipelineStore = defineStore('pipeline', () => {
         faux: faux.value,
         pages: pages.value,
       })
+      ok = true
     } catch (e: unknown) {
       error.value = e instanceof Error ? e.message : String(e)
     } finally {
       isTailoring.value = false
     }
+    if (ok) await _afterResumeOutput()
   }
 
   async function retry() {
     const session = useSessionStore()
     if (!session.sessionId || !latestOutput.value) return
+    if (isGeneratingCl.value) return // two-way blocking with CL generation
     error.value = null
     isRetrying.value = true
+    let ok = false
     try {
       latestOutput.value = await apiRetry(
         session.sessionId,
         latestOutput.value.output_id,
       )
+      ok = true
     } catch (e: unknown) {
       error.value = e instanceof Error ? e.message : String(e)
     } finally {
       isRetrying.value = false
+    }
+    if (ok) await _afterResumeOutput()
+  }
+
+  /** Every fresh resume output makes an existing CL stale; with the
+   * Auto-Generate checkbox on, a new CL run starts immediately. */
+  async function _afterResumeOutput() {
+    if (latestClOutput.value) {
+      latestClOutput.value = { ...latestClOutput.value, stale: true }
+    }
+    const session = useSessionStore()
+    await session.refreshCoverLetter().catch(() => {})
+    if (autoGenCl.value) {
+      await generateCoverLetter()
+    }
+  }
+
+  async function generateCoverLetter() {
+    const session = useSessionStore()
+    if (!session.sessionId || !latestOutput.value) return
+    if (isTailoring.value || isRetrying.value || isGeneratingCl.value) return
+    if (latestOutput.value.render_error) return
+    clError.value = null
+    isGeneratingCl.value = true
+    try {
+      // Page constraints only apply to paged CL uploads (docx/tex) — the
+      // freeform fallback and txt uploads have no pages.
+      const clFmt = session.coverLetter?.uploaded ? session.coverLetter.file_format : 'txt'
+      const effPages = clFmt === 'docx' || clFmt === 'tex' ? clPages.value : null
+      latestClOutput.value = await apiGenerateCl(
+        session.sessionId,
+        latestOutput.value.output_id,
+        effPages,
+      )
+      await session.refreshCoverLetter().catch(() => {})
+    } catch (e: unknown) {
+      clError.value = e instanceof Error ? e.message : String(e)
+    } finally {
+      isGeneratingCl.value = false
     }
   }
 
@@ -98,6 +154,9 @@ export const usePipelineStore = defineStore('pipeline', () => {
     error.value = null
     jobPosting.value = ''
     acc.value = ''
+    latestClOutput.value = null
+    clError.value = null
+    clPages.value = null
   }
 
   return {
@@ -114,6 +173,12 @@ export const usePipelineStore = defineStore('pipeline', () => {
     isRetrying,
     latestOutput,
     error,
+    autoGenCl,
+    clPages,
+    isGeneratingCl,
+    latestClOutput,
+    clError,
+    generateCoverLetter,
     loadModels,
     tailor,
     retry,

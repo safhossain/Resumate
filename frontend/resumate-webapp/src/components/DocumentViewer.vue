@@ -74,7 +74,7 @@ const quickLabelName = ref('')
 const quickLabelDuplicate = computed(() => {
   const raw = quickLabelName.value.trim()
   if (!raw) return false
-  return sanitizeKey(raw) in session.placeholders
+  return sanitizeKey(raw) in session.activePlaceholders
 })
 
 /* ── ephemeral toasts ────────────────────────────────────────────── */
@@ -234,7 +234,7 @@ function getSelectionInfo(): { text: string; start: number; end: number } | null
 
   // Derive text from raw_text so it always matches the offsets exactly
   // (incl. \t and \n characters, which DOM Selection may normalise).
-  const text = session.rawText.slice(start, end)
+  const text = session.activeRawText.slice(start, end)
   if (!text) return null
 
   return { text, start, end }
@@ -252,7 +252,7 @@ function onMouseUp() {
 
     // If the selection overlaps an already-marked placeholder, do nothing:
     // re-marking it would 409, and clearing now lives in the right-click menu.
-    const overlaps = Object.values(session.placeholders).some(
+    const overlaps = Object.values(session.activePlaceholders).some(
       (ph) => ph.start_offset < info.end && ph.end_offset > info.start,
     )
     if (overlaps) {
@@ -309,7 +309,7 @@ function phInfoFromSpan(
 ): { key: string; type: 'tailor' | 'sensitive' } | null {
   const key = span.dataset.phKey
   if (!key) return null
-  const ph = session.placeholders[key]
+  const ph = session.activePlaceholders[key]
   const type: 'tailor' | 'sensitive' =
     (ph?.type as 'tailor' | 'sensitive') ??
     (span.classList.contains('placeholder-sensitive-inline') ? 'sensitive' : 'tailor')
@@ -389,7 +389,7 @@ function showHandlesFor(key: string, type: 'tailor' | 'sensitive') {
 }
 
 function refreshHandles(key: string) {
-  const ph = session.placeholders[key]
+  const ph = session.activePlaceholders[key]
   if (!ph) {
     resizeHandles.value = null
     return
@@ -459,7 +459,7 @@ function onHandleMouseDown(which: 'start' | 'end', e: MouseEvent) {
   e.stopPropagation()
   const rh = resizeHandles.value
   if (!rh) return
-  const ph = session.placeholders[rh.key]
+  const ph = session.activePlaceholders[rh.key]
   if (!ph) return
 
   dragState = {
@@ -493,7 +493,7 @@ function onDragMove(e: MouseEvent) {
       // OTHER placeholders is allowed here — it 409s on drop.
       start = Math.max(0, Math.min(off, end - 1))
     } else {
-      end = Math.min(session.rawText.length, Math.max(off, start + 1))
+      end = Math.min(session.activeRawText.length, Math.max(off, start + 1))
     }
     if (start !== dragDraft.value.start || end !== dragDraft.value.end) {
       dragDraft.value = { key: dragState.key, start, end }
@@ -756,7 +756,7 @@ function buildHighlightedContent(
  * highlight previews live as a handle is dragged.
  */
 function currentPhList(): PlaceholderResponse[] {
-  const list = Object.values(session.placeholders)
+  const list = Object.values(session.activePlaceholders)
   const d = dragDraft.value
   if (!d) return list
   return list.map((p) =>
@@ -772,25 +772,39 @@ function applyHighlights() {
   els.forEach((el) => {
     const elOffset = parseInt(el.dataset.offset!, 10)
     const elemId = el.dataset.elementId
-    const structElem = session.documentStructure.find((e) => e.id === elemId)
+    const structElem = session.activeStructure.find((e) => e.id === elemId)
     if (!structElem) return
 
     el.innerHTML = buildHighlightedContent(
       structElem.text,
       elOffset,
       phList,
-      session.jinjaHazards,
+      session.activeJinjaHazards,
     )
   })
 }
 
 watch(
-  () => [session.renderedHtml, session.placeholders],
+  () => [session.activeRenderedHtml, session.activePlaceholders],
   async () => {
     await nextTick()
     applyHighlights()
   },
   { deep: true },
+)
+
+/* Switching between resume ⇄ cover letter: drop any transient UI state
+ * anchored to the previous document's DOM. */
+watch(
+  () => session.activeDoc,
+  () => {
+    popover.value = null
+    ctxMenu.value = null
+    hoverTip.value = null
+    resizeHandles.value = null
+    dragDraft.value = null
+    window.getSelection()?.removeAllRanges()
+  },
 )
 
 /**
@@ -868,9 +882,39 @@ watch(
       @mouseleave="onViewerMouseLeave"
       @contextmenu="onViewerContextMenu"
     >
+    <!-- document switcher (resume ⇄ cover letter) -->
+    <div
+      v-if="session.hasSession && session.hasCoverLetterUpload"
+      class="sticky top-0 z-40 flex items-center gap-1 px-4 pt-2 pb-1.5 bg-gray-900/95 backdrop-blur border-b border-gray-800"
+    >
+      <button
+        class="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-1 rounded transition-colors"
+        :class="!session.viewingCoverLetter
+          ? 'bg-gray-700 text-gray-200'
+          : 'text-gray-500 hover:text-gray-300'"
+        @click="session.activeDoc = 'resume'"
+      >
+        Resume
+      </button>
+      <button
+        class="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-1 rounded transition-colors"
+        :class="session.viewingCoverLetter
+          ? 'bg-gray-700 text-gray-200'
+          : 'text-gray-500 hover:text-gray-300'"
+        @click="session.activeDoc = 'cover_letter'"
+      >
+        Cover Letter
+      </button>
+      <span class="text-[10px] text-gray-600 ml-2 truncate">
+        {{ session.viewingCoverLetter
+          ? session.coverLetter?.original_filename
+          : session.originalFilename }}
+      </span>
+    </div>
+
     <!-- Jinja-hazard warning banner (sticky so it stays visible while scrolling) -->
     <div
-      v-if="session.hasSession && session.hasJinjaHazards"
+      v-if="session.hasSession && session.activeHasJinjaHazards"
       class="sticky top-0 z-40 mx-4 mt-3 rounded-lg border border-red-800/70 bg-red-950/95 backdrop-blur px-4 py-2.5 shadow-lg flex items-start gap-2.5"
       role="alert"
     >
@@ -886,11 +930,11 @@ watch(
           <code v-pre class="font-mono text-red-300">{# #}</code> — or their .tex
           equivalents), <b class="text-red-300">highlighted in red</b> below.
           They conflict with the internal template engine, so
-          <b class="text-red-300">Tailor Resume is disabled</b> for this session.
-          Remove the markers from the source document and re-upload.
+          <b class="text-red-300">{{ session.viewingCoverLetter ? 'Generate Cover Letter' : 'Tailor Resume' }} is disabled</b>
+          for this document. Remove the markers from the source file and re-upload.
         </p>
-        <p v-if="session.hiddenHazardCount > 0" class="mt-1 text-red-300/90">
-          {{ session.hiddenHazardCount }} additional marker{{ session.hiddenHazardCount === 1 ? '' : 's' }}
+        <p v-if="session.activeHiddenHazardCount > 0" class="mt-1 text-red-300/90">
+          {{ session.activeHiddenHazardCount }} additional marker{{ session.activeHiddenHazardCount === 1 ? '' : 's' }}
           found in regions this viewer doesn't display (e.g. headers, footers, or text boxes).
         </p>
       </div>
@@ -909,7 +953,7 @@ watch(
       v-else
       ref="contentEl"
       class="p-6 pb-16 max-w-3xl mx-auto leading-relaxed cursor-text"
-      v-html="session.renderedHtml"
+      v-html="session.activeRenderedHtml"
     />
 
     <!-- transient toast (error = red, warning = amber) -->
@@ -1179,7 +1223,17 @@ watch(
           <span><b class="text-gray-400">Quick label</b> (top bar toggle, on by default) lets you type a custom name right after marking a selection. Press <b class="text-gray-400">Enter</b> to confirm, or click away to fall back to the auto-generated name. Turn it off to skip the naming step entirely.</span>
         </p>
         <p
-          v-if="session.fileFormat === 'tex'"
+          class="mt-2.5 pt-2 border-t border-gray-700/50 flex gap-2 text-[10px] text-gray-500 leading-relaxed"
+          role="note"
+        >
+          <span
+            class="flex-shrink-0 w-4 h-4 rounded-full border border-gray-600 text-gray-400 flex items-center justify-center text-[9px] font-semibold font-sans"
+            aria-label="Cover letter tables tip"
+          >i</span>
+          <span><b class="text-gray-400">Cover letters &amp; tables:</b> when generating a cover letter from an uploaded <b class="text-gray-400">.docx</b>, the LLM can also <b class="text-gray-400">add or remove table rows</b> automatically (e.g. a requirements-vs-skills table) — even in cells where you marked <b class="text-gray-400">no placeholders</b>. Cells that <i>do</i> contain a placeholder are only ever changed through that placeholder.</span>
+        </p>
+        <p
+          v-if="session.activeFileFormat === 'tex'"
           class="mt-2.5 pt-2 border-t border-amber-900/40 flex gap-2 text-[10px] text-amber-700/80 leading-relaxed"
           role="note"
         >

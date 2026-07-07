@@ -30,6 +30,7 @@ from backend.parsers_and_generators.file_type_docx import DOCXf
 from backend.parsers_and_generators.file_type_tex_j2 import J2f
 from backend.parsers_and_generators.file_type_txt_j2 import TXTf
 
+from ..locks import locked_endpoint
 from ..preview import render_preview_html
 from ..models import (
     ChangeLogEntry,
@@ -260,7 +261,7 @@ def _replace_in_docx_paragraph(para, local_start: int, local_end: int, token: st
     return True
 
 
-def _verify_no_sensitive_leak(session: dict, template_path: Path) -> None:
+def _verify_no_sensitive_leak(doc_view: dict, template_path: Path) -> None:
     """Backstop privacy guard: 400 when sensitive text survives templating.
 
     Extracts the generated template's text with the same extractor that later
@@ -269,14 +270,17 @@ def _verify_no_sensitive_leak(session: dict, template_path: Path) -> None:
     still present. This catches both mapping bugs and second, unmarked
     occurrences of the same sensitive string — either would otherwise be sent
     to the LLM.
+
+    *doc_view* is the dict holding the document's placeholders/file_format —
+    the session root for the resume, or the ``cover_letter`` sub-document.
     """
     sensitive = [
-        ph for ph in session["placeholders"].values() if ph["type"] == "sensitive"
+        ph for ph in doc_view["placeholders"].values() if ph["type"] == "sensitive"
     ]
     if not sensitive:
         return
 
-    if session["file_format"] == "docx":
+    if doc_view["file_format"] == "docx":
         import docx2txt
 
         text = docx2txt.process(str(template_path)) or ""
@@ -299,11 +303,17 @@ def _verify_no_sensitive_leak(session: dict, template_path: Path) -> None:
         )
 
 
-def _generate_template_files(session_id: str, session: dict) -> None:
-    fmt = session["file_format"]
-    original = session_store.original_file_path(session_id)
-    template = session_store.template_file_path(session_id)
-    phs = session["placeholders"]
+def _generate_template_files(session_id: str, session: dict, doc: str = "resume") -> None:
+    """Insert placeholder tokens into a copy of the original document.
+
+    Doc-agnostic: works on the resume (session root) or the ``cover_letter``
+    sub-document, which share the same offset contract and placeholder model.
+    """
+    view = session if doc == "resume" else session["cover_letter"]
+    fmt = view["file_format"]
+    original = session_store.original_file_path(session_id, doc)
+    template = session_store.template_file_path(session_id, doc)
+    phs = view["placeholders"]
 
     sorted_phs = sorted(phs.values(), key=lambda p: p["start_offset"], reverse=True)
 
@@ -329,16 +339,16 @@ def _generate_template_files(session_id: str, session: dict) -> None:
         from ..docx_structure import iter_document_paragraphs
 
         shutil.copy2(original, template)
-        doc = Document(str(template))
+        word_doc = Document(str(template))
 
-        # Paragraph sequence MUST mirror the raw_text the session's offsets
+        # Paragraph sequence MUST mirror the raw_text the document's offsets
         # were computed against. v2 (sessions with table support) includes
         # table-cell paragraphs in document order; older sessions' raw_text
         # was body-paragraphs-only, so keep the legacy walk for them.
-        if session.get("docx_structure") == "v2":
-            paragraphs = list(iter_document_paragraphs(doc))
+        if view.get("docx_structure") == "v2":
+            paragraphs = list(iter_document_paragraphs(word_doc))
         else:
-            paragraphs = list(doc.paragraphs)
+            paragraphs = list(word_doc.paragraphs)
         para_offsets: list[tuple[int, int]] = []
         offset = 0
         for para in paragraphs:
@@ -374,11 +384,14 @@ def _generate_template_files(session_id: str, session: dict) -> None:
                 "leaked to the LLM).",
             )
 
-        doc.save(str(template))
+        word_doc.save(str(template))
 
-    _verify_no_sensitive_leak(session, template)
+    _verify_no_sensitive_leak(view, template)
 
-    session_store.update_session(session_id, {"template_generated": True})
+    if doc == "resume":
+        session_store.update_session(session_id, {"template_generated": True})
+    else:
+        session_store.update_cover_letter(session_id, {"template_generated": True})
 
 
 @router.post("/generate-template", response_model=GenerateTemplateResponse)
@@ -413,6 +426,7 @@ async def generate_template(body: GenerateTemplateRequest):
 
 
 @router.post("/tailor", response_model=TailorResponse)
+@locked_endpoint("resume")
 async def tailor(req: TailorRequest):
     try:
         session = session_store.get_session(req.session_id)
@@ -690,6 +704,10 @@ async def tailor(req: TailorRequest):
     }
     session_store.add_output(req.session_id, output_info)
 
+    # A fresh resume output makes any previously generated cover letter stale
+    # (it was based on an older resume). No-op when no CL output exists.
+    session_store.mark_cover_letter_stale(req.session_id)
+
     stage_diffs = _build_stage_diffs(base_fields, stages)
 
     return TailorResponse(
@@ -710,6 +728,7 @@ async def tailor(req: TailorRequest):
 
 
 @router.post("/retry", response_model=TailorResponse)
+@locked_endpoint("resume")
 async def retry(req: RetryRequest):
     try:
         session = session_store.get_session(req.session_id)
@@ -871,6 +890,9 @@ async def retry(req: RetryRequest):
         "stages": stages,
     }
     session_store.add_output(req.session_id, output_info)
+
+    # Manual resume retry → any existing cover letter no longer matches.
+    session_store.mark_cover_letter_stale(req.session_id)
 
     stage_diffs = _build_stage_diffs(base_fields, stages)
 

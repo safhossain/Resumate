@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from ..models import (
+    CoverLetterInfo,
     DocumentElement,
     JinjaHazard,
     SessionDetail,
@@ -49,6 +50,9 @@ async def get_session(session_id: str):
         acc=data.get("acc", ""),
         jinja_hazards=[JinjaHazard(**h) for h in data.get("jinja_hazards", [])],
         hidden_hazard_count=data.get("hidden_hazard_count", 0),
+        cover_letter=(
+            CoverLetterInfo(**data["cover_letter"]) if data.get("cover_letter") else None
+        ),
     )
 
 

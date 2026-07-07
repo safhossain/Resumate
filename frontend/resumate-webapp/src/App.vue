@@ -4,6 +4,7 @@ import TopBar from './components/TopBar.vue'
 import SessionPanel from './components/SessionPanel.vue'
 import PlaceholderList from './components/PlaceholderList.vue'
 import JobPostingPanel from './components/JobPostingPanel.vue'
+import CoverLetterPanel from './components/CoverLetterPanel.vue'
 import DocumentViewer from './components/DocumentViewer.vue'
 import OutputPanel from './components/OutputPanel.vue'
 import { useSessionStore } from './stores/session'
@@ -26,6 +27,7 @@ onMounted(() => {
       <!-- left sidebar -->
       <aside class="w-96 flex-shrink-0 border-r border-gray-800 flex flex-col overflow-y-auto">
         <SessionPanel />
+        <CoverLetterPanel v-if="session.hasSession" />
         <PlaceholderList v-if="session.hasSession" />
         <JobPostingPanel v-if="session.hasSession" />
       </aside>

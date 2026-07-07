@@ -38,6 +38,25 @@ def _save(session_id: str, data: dict) -> None:
 
 # ── public helpers ──────────────────────────────────────────────────
 
+# Documents a session can hold. "resume" state lives at the session root
+# (original layout, unchanged for backwards compat); "cover_letter" is an
+# optional sub-document slot with its own structure/placeholders/hazards.
+DOC_KINDS = ("resume", "cover_letter")
+
+_FMT_SUFFIX = {"docx": ".docx", "txt": ".txt", "tex": ".tex"}
+
+
+def _doc_root(data: dict, doc: str) -> dict:
+    """The dict that holds a document's placeholders/raw_text/etc."""
+    if doc == "resume":
+        return data
+    if doc == "cover_letter":
+        cl = data.get("cover_letter")
+        if not cl:
+            raise KeyError("Session has no cover letter document")
+        return cl
+    raise ValueError(f"Unknown doc kind: {doc!r}")
+
 
 def get_session(session_id: str) -> dict:
     return _load(session_id)
@@ -50,27 +69,36 @@ def update_session(session_id: str, updates: dict) -> dict:
     return data
 
 
-def original_file_path(session_id: str) -> Path:
+def original_file_path(session_id: str, doc: str = "resume") -> Path:
     data = _load(session_id)
-    suffix_map = {"docx": ".docx", "txt": ".txt", "tex": ".tex"}
-    suffix = suffix_map.get(data["file_format"], "")
-    return _session_dir(session_id) / f"original{suffix}"
+    root = _doc_root(data, doc)
+    suffix = _FMT_SUFFIX.get(root["file_format"], "")
+    prefix = "original" if doc == "resume" else "cl_original"
+    return _session_dir(session_id) / f"{prefix}{suffix}"
 
 
-def template_file_path(session_id: str) -> Path:
+def template_file_path(session_id: str, doc: str = "resume") -> Path:
     data = _load(session_id)
-    fmt = data["file_format"]
+    root = _doc_root(data, doc)
+    fmt = root["file_format"]
+    prefix = "template" if doc == "resume" else "cl_template"
     if fmt == "docx":
-        return _session_dir(session_id) / "template.docx"
+        return _session_dir(session_id) / f"{prefix}.docx"
     if fmt == "txt":
-        return _session_dir(session_id) / "template.txt.j2"
+        return _session_dir(session_id) / f"{prefix}.txt.j2"
     if fmt == "tex":
-        return _session_dir(session_id) / "template.tex.j2"
+        return _session_dir(session_id) / f"{prefix}.tex.j2"
     raise ValueError(f"Unknown format: {fmt}")
 
 
 def output_dir(session_id: str) -> Path:
     return _session_dir(session_id) / "outputs"
+
+
+def cl_output_dir(session_id: str) -> Path:
+    """Cover-letter outputs live apart from resume outputs so a failed resume
+    retry can never clobber generated cover letters (and vice versa)."""
+    return _session_dir(session_id) / "outputs_cl"
 
 
 def add_placeholder(
@@ -81,8 +109,10 @@ def add_placeholder(
     start_offset: int,
     end_offset: int,
     value: Optional[str] = None,
+    doc: str = "resume",
 ) -> dict:
     data = _load(session_id)
+    root = _doc_root(data, doc)
     placeholder = {
         "key": key,
         "type": ptype,
@@ -91,15 +121,16 @@ def add_placeholder(
         "end_offset": end_offset,
         "value": value,
     }
-    data["placeholders"][key] = placeholder
-    data["template_generated"] = False
+    root["placeholders"][key] = placeholder
+    root["template_generated"] = False
     _save(session_id, data)
     return placeholder
 
 
-def rename_placeholder(session_id: str, old_key: str, new_key: str) -> dict:
+def rename_placeholder(session_id: str, old_key: str, new_key: str, doc: str = "resume") -> dict:
     data = _load(session_id)
-    phs = data["placeholders"]
+    root = _doc_root(data, doc)
+    phs = root["placeholders"]
     if old_key not in phs:
         raise KeyError(old_key)
     if new_key in phs:
@@ -115,8 +146,8 @@ def rename_placeholder(session_id: str, old_key: str, new_key: str) -> dict:
             renamed = v
         else:
             new_phs[k] = v
-    data["placeholders"] = new_phs
-    data["template_generated"] = False
+    root["placeholders"] = new_phs
+    root["template_generated"] = False
     _save(session_id, data)
     return renamed
 
@@ -128,6 +159,7 @@ def resize_placeholder(
     end_offset: int,
     selected_text: str,
     value: Optional[str] = None,
+    doc: str = "resume",
 ) -> dict:
     """Update an existing placeholder's offsets + captured text in place.
 
@@ -135,7 +167,8 @@ def resize_placeholder(
     leave a custom sensitive value untouched.
     """
     data = _load(session_id)
-    phs = data["placeholders"]
+    root = _doc_root(data, doc)
+    phs = root["placeholders"]
     if key not in phs:
         raise KeyError(key)
     ph = phs[key]
@@ -144,30 +177,32 @@ def resize_placeholder(
     ph["selected_text"] = selected_text
     if value is not None:
         ph["value"] = value
-    data["template_generated"] = False
+    root["template_generated"] = False
     _save(session_id, data)
     return ph
 
 
-def update_placeholder_type(session_id: str, key: str, new_type: str) -> dict:
+def update_placeholder_type(session_id: str, key: str, new_type: str, doc: str = "resume") -> dict:
     data = _load(session_id)
-    ph = data["placeholders"].get(key)
+    root = _doc_root(data, doc)
+    ph = root["placeholders"].get(key)
     if ph is None:
         raise KeyError(key)
     ph["type"] = new_type
-    data["template_generated"] = False
+    root["template_generated"] = False
     _save(session_id, data)
     return ph
 
 
-def remove_placeholder(session_id: str, key: str) -> None:
+def remove_placeholder(session_id: str, key: str, doc: str = "resume") -> None:
     data = _load(session_id)
-    data["placeholders"].pop(key, None)
-    data["template_generated"] = False
+    root = _doc_root(data, doc)
+    root["placeholders"].pop(key, None)
+    root["template_generated"] = False
     _save(session_id, data)
 
 
-def reorder_placeholders(session_id: str, ordered_keys: list[str]) -> dict:
+def reorder_placeholders(session_id: str, ordered_keys: list[str], doc: str = "resume") -> dict:
     """Rebuild the placeholders dict in *ordered_keys* order.
 
     Reordering is purely organizational — it does not alter the template
@@ -176,7 +211,8 @@ def reorder_placeholders(session_id: str, ordered_keys: list[str]) -> dict:
     at the end in its current order as a safety net.
     """
     data = _load(session_id)
-    phs = data["placeholders"]
+    root = _doc_root(data, doc)
+    phs = root["placeholders"]
     new_phs: dict = {}
     for k in ordered_keys:
         if k in phs:
@@ -184,7 +220,7 @@ def reorder_placeholders(session_id: str, ordered_keys: list[str]) -> dict:
     for k, v in phs.items():
         if k not in new_phs:
             new_phs[k] = v
-    data["placeholders"] = new_phs
+    root["placeholders"] = new_phs
     _save(session_id, data)
     return new_phs
 
@@ -196,11 +232,75 @@ def add_output(session_id: str, output_info: dict) -> None:
 
 
 def get_output(session_id: str, output_id: str) -> Optional[dict]:
+    """Find an output by id — searches resume outputs, then cover-letter outputs."""
     data = _load(session_id)
     for out in data["outputs"]:
         if out["output_id"] == output_id:
             return out
+    cl = data.get("cover_letter") or {}
+    for out in cl.get("outputs", []):
+        if out["output_id"] == output_id:
+            return out
     return None
+
+
+# ── cover-letter sub-document ───────────────────────────────────────
+
+
+def set_cover_letter(session_id: str, cl_data: dict) -> dict:
+    """Attach (or replace) the cover-letter sub-document on a session."""
+    data = _load(session_id)
+    data["cover_letter"] = cl_data
+    _save(session_id, data)
+    return data
+
+
+def remove_cover_letter(session_id: str) -> None:
+    """Detach the cover-letter document and delete its files (outputs kept
+    only in memory of the session JSON are removed too)."""
+    data = _load(session_id)
+    data.pop("cover_letter", None)
+    _save(session_id, data)
+    sdir = _session_dir(session_id)
+    for f in sdir.glob("cl_original.*"):
+        f.unlink(missing_ok=True)
+    for f in sdir.glob("cl_template.*"):
+        f.unlink(missing_ok=True)
+    cl_out = cl_output_dir(session_id)
+    if cl_out.exists():
+        shutil.rmtree(cl_out, ignore_errors=True)
+
+
+def update_cover_letter(session_id: str, updates: dict) -> dict:
+    data = _load(session_id)
+    cl = data.get("cover_letter")
+    if not cl:
+        raise KeyError("Session has no cover letter document")
+    cl.update(updates)
+    _save(session_id, data)
+    return data
+
+
+def add_cl_output(session_id: str, output_info: dict) -> None:
+    data = _load(session_id)
+    cl = data.get("cover_letter")
+    if not cl:
+        raise KeyError("Session has no cover letter document")
+    cl.setdefault("outputs", []).append(output_info)
+    # A fresh CL output is by definition not stale.
+    cl["stale"] = False
+    _save(session_id, data)
+
+
+def mark_cover_letter_stale(session_id: str) -> None:
+    """Called after a resume manual retry: any existing CL output no longer
+    reflects the latest resume. No-op when there's no CL or no CL output."""
+    data = _load(session_id)
+    cl = data.get("cover_letter")
+    if not cl or not cl.get("outputs"):
+        return
+    cl["stale"] = True
+    _save(session_id, data)
 
 
 def list_sessions() -> list[dict]:

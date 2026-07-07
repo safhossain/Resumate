@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import type {
+  CoverLetterInfo,
+  DocKind,
   DocumentElement,
   JinjaHazard,
   PlaceholderResponse,
@@ -18,6 +20,8 @@ import {
   getSession as apiGetSession,
   deleteSession as apiDeleteSession,
   deleteAllSessions as apiDeleteAllSessions,
+  uploadCoverLetter as apiUploadCl,
+  removeCoverLetter as apiRemoveCl,
 } from '../api/client'
 
 export function sanitizeKey(raw: string): string {
@@ -60,6 +64,12 @@ export const useSessionStore = defineStore('session', () => {
   const isUploading = ref(false)
   const savedSessions = ref<SessionSummary[]>([])
 
+  /* ── cover-letter sub-document ─────────────────────────────────── */
+  const coverLetter = ref<CoverLetterInfo | null>(null)
+  const isUploadingCl = ref(false)
+  /** Which document the viewer / placeholder list operate on. */
+  const activeDoc = ref<DocKind>('resume')
+
   /**
    * Cross-component signal: ask the placeholder list to scroll a given
    * placeholder into view (top-aligned when possible). A fresh object is
@@ -97,6 +107,53 @@ export const useSessionStore = defineStore('session', () => {
     () => jinjaHazards.value.length > 0 || hiddenHazardCount.value > 0,
   )
 
+  /* ── active-document views (resume ⇄ cover letter) ─────────────────
+   * The document viewer and placeholder list bind to these so switching
+   * `activeDoc` swaps the whole editing surface. Resume state stays in the
+   * dedicated refs above (TopBar & pipeline always mean the resume). */
+  const hasCoverLetterUpload = computed(() => !!coverLetter.value?.uploaded)
+  const viewingCoverLetter = computed(() => activeDoc.value === 'cover_letter')
+
+  const activeRenderedHtml = computed(() =>
+    viewingCoverLetter.value ? coverLetter.value?.rendered_html ?? '' : renderedHtml.value,
+  )
+  const activeRawText = computed(() =>
+    viewingCoverLetter.value ? coverLetter.value?.raw_text ?? '' : rawText.value,
+  )
+  const activeStructure = computed<DocumentElement[]>(() =>
+    viewingCoverLetter.value ? coverLetter.value?.document_structure ?? [] : documentStructure.value,
+  )
+  const activePlaceholders = computed<Record<string, PlaceholderResponse>>(() =>
+    viewingCoverLetter.value
+      ? (coverLetter.value?.placeholders ?? {}) as Record<string, PlaceholderResponse>
+      : placeholders.value,
+  )
+  const activePlaceholderList = computed(() => Object.values(activePlaceholders.value))
+  const activeJinjaHazards = computed<JinjaHazard[]>(() =>
+    viewingCoverLetter.value ? coverLetter.value?.jinja_hazards ?? [] : jinjaHazards.value,
+  )
+  const activeHiddenHazardCount = computed(() =>
+    viewingCoverLetter.value ? coverLetter.value?.hidden_hazard_count ?? 0 : hiddenHazardCount.value,
+  )
+  const activeHasJinjaHazards = computed(
+    () => activeJinjaHazards.value.length > 0 || activeHiddenHazardCount.value > 0,
+  )
+  const activeFileFormat = computed(() =>
+    viewingCoverLetter.value ? coverLetter.value?.file_format ?? '' : fileFormat.value,
+  )
+  /** True when a CL upload contains template markers — CL generation is blocked. */
+  const clHasJinjaHazards = computed(() => {
+    const cl = coverLetter.value
+    if (!cl?.uploaded) return false
+    return (cl.jinja_hazards?.length ?? 0) > 0 || (cl.hidden_hazard_count ?? 0) > 0
+  })
+
+  /** Replace the CL placeholder map immutably so computeds re-run. */
+  function _setClPlaceholders(map: Record<string, PlaceholderResponse>) {
+    if (!coverLetter.value) return
+    coverLetter.value = { ...coverLetter.value, placeholders: map }
+  }
+
   function reset() {
     sessionId.value = null
     fileFormat.value = ''
@@ -108,6 +165,8 @@ export const useSessionStore = defineStore('session', () => {
     texPdfUrl.value = null
     jinjaHazards.value = []
     hiddenHazardCount.value = 0
+    coverLetter.value = null
+    activeDoc.value = 'resume'
   }
 
   async function upload(file: File) {
@@ -124,10 +183,34 @@ export const useSessionStore = defineStore('session', () => {
       jinjaHazards.value = res.jinja_hazards ?? []
       hiddenHazardCount.value = res.hidden_hazard_count ?? 0
       placeholders.value = {}
+      coverLetter.value = null
+      activeDoc.value = 'resume'
     } finally {
       isUploading.value = false
     }
   }
+
+  async function uploadCoverLetter(file: File) {
+    if (!sessionId.value) return
+    isUploadingCl.value = true
+    try {
+      const res = await apiUploadCl(sessionId.value, file)
+      coverLetter.value = res.cover_letter
+      activeDoc.value = 'cover_letter'
+    } finally {
+      isUploadingCl.value = false
+    }
+  }
+
+  async function removeCoverLetter() {
+    if (!sessionId.value) return
+    await apiRemoveCl(sessionId.value)
+    coverLetter.value = null
+    activeDoc.value = 'resume'
+  }
+
+  /* All placeholder actions operate on the ACTIVE document — the viewer and
+   * the placeholder list are always looking at the same doc. */
 
   async function addPlaceholder(
     selectedText: string,
@@ -138,6 +221,7 @@ export const useSessionStore = defineStore('session', () => {
     value?: string,
   ) {
     if (!sessionId.value) return
+    const doc = activeDoc.value
     const ph = await apiAddPh({
       session_id: sessionId.value,
       selected_text: selectedText,
@@ -146,46 +230,66 @@ export const useSessionStore = defineStore('session', () => {
       type,
       key,
       value,
+      doc,
     })
-    placeholders.value = { ...placeholders.value, [ph.key]: ph }
+    if (doc === 'cover_letter') {
+      _setClPlaceholders({ ...activePlaceholders.value, [ph.key]: ph })
+    } else {
+      placeholders.value = { ...placeholders.value, [ph.key]: ph }
+    }
     return ph
   }
 
   async function removePlaceholder(key: string) {
     if (!sessionId.value) return
-    await apiRemovePh(sessionId.value, key)
-    const copy = { ...placeholders.value }
+    const doc = activeDoc.value
+    await apiRemovePh(sessionId.value, key, doc)
+    const copy = { ...activePlaceholders.value }
     delete copy[key]
-    placeholders.value = copy
+    if (doc === 'cover_letter') _setClPlaceholders(copy)
+    else placeholders.value = copy
   }
 
   async function renamePlaceholder(oldKey: string, newKey: string) {
-    if (!sessionId.value || !placeholders.value[oldKey]) return
-    const updated = await apiRenamePh(sessionId.value, oldKey, newKey)
+    if (!sessionId.value || !activePlaceholders.value[oldKey]) return
+    const doc = activeDoc.value
+    const updated = await apiRenamePh(sessionId.value, oldKey, newKey, doc)
     // Rebuild preserving order so the renamed row keeps its position
     // instead of jumping to the bottom.
-    const renamedMap = { ...placeholders.value, [updated.key]: updated }
+    const current = activePlaceholders.value
+    const renamedMap = { ...current, [updated.key]: updated }
     delete renamedMap[oldKey]
-    const orderedKeys = Object.keys(placeholders.value).map((k) =>
+    const orderedKeys = Object.keys(current).map((k) =>
       k === oldKey ? updated.key : k,
     )
-    placeholders.value = rebuildPreservingOrder(renamedMap, orderedKeys)
+    const rebuilt = rebuildPreservingOrder(renamedMap, orderedKeys)
+    if (doc === 'cover_letter') _setClPlaceholders(rebuilt)
+    else placeholders.value = rebuilt
   }
 
   async function togglePlaceholderType(key: string) {
-    if (!sessionId.value || !placeholders.value[key]) return
-    const current = placeholders.value[key].type
+    if (!sessionId.value || !activePlaceholders.value[key]) return
+    const doc = activeDoc.value
+    const current = activePlaceholders.value[key].type
     const newType = current === 'tailor' ? 'sensitive' : 'tailor'
-    const updated = await apiUpdatePhType(sessionId.value, key, newType as 'tailor' | 'sensitive')
-    placeholders.value = { ...placeholders.value, [key]: updated }
+    const updated = await apiUpdatePhType(
+      sessionId.value, key, newType as 'tailor' | 'sensitive', doc,
+    )
+    if (doc === 'cover_letter') {
+      _setClPlaceholders({ ...activePlaceholders.value, [key]: updated })
+    } else {
+      placeholders.value = { ...placeholders.value, [key]: updated }
+    }
   }
 
   function updatePlaceholderValue(key: string, value: string) {
-    if (!placeholders.value[key]) return
-    placeholders.value = {
-      ...placeholders.value,
-      [key]: { ...placeholders.value[key], value },
+    if (!activePlaceholders.value[key]) return
+    const map = {
+      ...activePlaceholders.value,
+      [key]: { ...activePlaceholders.value[key], value },
     }
+    if (activeDoc.value === 'cover_letter') _setClPlaceholders(map)
+    else placeholders.value = map
   }
 
   /**
@@ -193,18 +297,26 @@ export const useSessionStore = defineStore('session', () => {
    * so the caller can revert + flash; on success the map is updated in place.
    */
   async function resizePlaceholder(key: string, start: number, end: number) {
-    if (!sessionId.value || !placeholders.value[key]) return
-    const updated = await apiResizePh(sessionId.value, key, start, end)
-    placeholders.value = { ...placeholders.value, [key]: updated }
+    if (!sessionId.value || !activePlaceholders.value[key]) return
+    const doc = activeDoc.value
+    const updated = await apiResizePh(sessionId.value, key, start, end, doc)
+    if (doc === 'cover_letter') {
+      _setClPlaceholders({ ...activePlaceholders.value, [key]: updated })
+    } else {
+      placeholders.value = { ...placeholders.value, [key]: updated }
+    }
     return updated
   }
 
   async function reorderPlaceholders(orderedKeys: string[]) {
     if (!sessionId.value) return
-    const rebuilt = rebuildPreservingOrder(placeholders.value, orderedKeys)
-    placeholders.value = rebuilt // optimistic — list reflects new order immediately
+    const doc = activeDoc.value
+    const rebuilt = rebuildPreservingOrder(activePlaceholders.value, orderedKeys)
+    // optimistic — list reflects new order immediately
+    if (doc === 'cover_letter') _setClPlaceholders(rebuilt)
+    else placeholders.value = rebuilt
     try {
-      await apiReorderPh(sessionId.value, Object.keys(rebuilt))
+      await apiReorderPh(sessionId.value, Object.keys(rebuilt), doc)
     } catch {
       /* keep optimistic order; backend resyncs on next session load */
     }
@@ -226,10 +338,20 @@ export const useSessionStore = defineStore('session', () => {
     texPdfUrl.value = data.tex_pdf_url
     jinjaHazards.value = data.jinja_hazards ?? []
     hiddenHazardCount.value = data.hidden_hazard_count ?? 0
+    coverLetter.value = data.cover_letter ?? null
+    activeDoc.value = 'resume'
 
     // Restore persisted ACC into the pipeline store (lazy import avoids circular dep)
     const { usePipelineStore } = await import('./pipeline')
     usePipelineStore().acc = data.acc ?? ''
+  }
+
+  /** Refresh only the cover-letter slot from the server (e.g. after a
+   * generation run updated staleness/outputs server-side). */
+  async function refreshCoverLetter() {
+    if (!sessionId.value) return
+    const data = await apiGetSession(sessionId.value)
+    coverLetter.value = data.cover_letter ?? null
   }
 
   async function removeSession(id: string) {
@@ -262,6 +384,24 @@ export const useSessionStore = defineStore('session', () => {
     tailorPlaceholders,
     sensitivePlaceholders,
     hasJinjaHazards,
+    coverLetter,
+    isUploadingCl,
+    activeDoc,
+    hasCoverLetterUpload,
+    viewingCoverLetter,
+    activeRenderedHtml,
+    activeRawText,
+    activeStructure,
+    activePlaceholders,
+    activePlaceholderList,
+    activeJinjaHazards,
+    activeHiddenHazardCount,
+    activeHasJinjaHazards,
+    activeFileFormat,
+    clHasJinjaHazards,
+    uploadCoverLetter,
+    removeCoverLetter,
+    refreshCoverLetter,
     reset,
     upload,
     addPlaceholder,

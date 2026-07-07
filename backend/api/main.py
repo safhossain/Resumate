@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from .routers import upload, placeholders, tailor, sessions, output
+from .routers import upload, placeholders, tailor, sessions, output, cover_letter
 from . import session_store
 
 app = FastAPI(title="Resumate API", version="0.1.0")
@@ -34,6 +34,7 @@ app.include_router(placeholders.router, prefix="/api", tags=["placeholders"])
 app.include_router(tailor.router, prefix="/api", tags=["tailor"])
 app.include_router(sessions.router, prefix="/api", tags=["sessions"])
 app.include_router(output.router, prefix="/api", tags=["output"])
+app.include_router(cover_letter.router, prefix="/api", tags=["cover-letter"])
 
 # Serve session artefacts (PDF previews, etc.) as static files
 _sessions_dir = session_store.SESSIONS_DIR

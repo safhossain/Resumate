@@ -30,7 +30,8 @@ async def preview_output(session_id: str, output_id: str):
     if not output_path.exists():
         raise HTTPException(404, "Output file missing from disk")
 
-    fmt = session["file_format"]
+    # Cover-letter outputs carry their own format (may differ from the resume's).
+    fmt = output.get("file_format") or session["file_format"]
     if fmt == "tex":
         return FileResponse(output_path, media_type="application/pdf")
     return {"preview_html": render_preview_html(output_path, fmt)}

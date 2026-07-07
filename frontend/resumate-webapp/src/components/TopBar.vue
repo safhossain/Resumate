@@ -18,12 +18,14 @@ const canTailor = computed(
   () =>
     session.hasSession &&
     !session.hasJinjaHazards &&
+    !pipeline.isGeneratingCl &&
     session.placeholderList.length > 0 &&
     pipeline.jobPosting.trim().length > 0,
 )
 
 const disabledReason = computed(() => {
   if (pipeline.isTailoring) return 'Tailoring in progress…'
+  if (pipeline.isGeneratingCl) return 'Cover-letter generation in progress — wait for it to finish.'
   if (session.hasSession && session.hasJinjaHazards) {
     return (
       'Tailoring is disabled: this document contains template markers ' +

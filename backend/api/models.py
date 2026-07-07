@@ -42,6 +42,7 @@ class PlaceholderCreate(BaseModel):
     key: Optional[str] = None
     type: str  # "tailor" | "sensitive"
     value: Optional[str] = None
+    doc: str = "resume"  # "resume" | "cover_letter"
 
 
 class PlaceholderResize(BaseModel):
@@ -157,6 +158,63 @@ class SessionSummary(BaseModel):
     updated_at: str
 
 
+class CoverLetterInfo(BaseModel):
+    """The cover-letter sub-document attached to a resume session.
+
+    ``uploaded=False`` means the slot exists only to hold freeform-generated
+    outputs (no source document, no placeholders).
+    """
+    uploaded: bool
+    file_format: str  # "docx" | "txt" | "tex" (freeform slots are "txt")
+    original_filename: Optional[str] = None
+    rendered_html: str = ""
+    raw_text: str = ""
+    document_structure: list[DocumentElement] = []
+    placeholders: dict = {}
+    template_generated: bool = False
+    outputs: list = []
+    jinja_hazards: list[JinjaHazard] = []
+    hidden_hazard_count: int = 0
+    tex_pdf_url: Optional[str] = None
+    # True when a resume manual retry happened after the latest CL output —
+    # the letter no longer reflects the current resume.
+    stale: bool = False
+
+
+class CoverLetterUploadResponse(BaseModel):
+    session_id: str
+    cover_letter: CoverLetterInfo
+
+
+class CoverLetterGenerateRequest(BaseModel):
+    session_id: str
+    output_id: str  # the resume output the letter is based on
+    pages: Optional[int] = None  # CL page constraint (docx/tex uploads only)
+
+
+class TableActionLogEntry(BaseModel):
+    """One LLM-proposed table action and how the pipeline handled it."""
+    description: str
+    status: str  # "applied" | "rejected"
+    reason: Optional[str] = None
+
+
+class CoverLetterResponse(BaseModel):
+    output_id: str
+    mode: str  # "template" | "freeform"
+    file_format: str
+    preview_html: str
+    download_url: str
+    page_info: Optional[PageInfoResponse] = None
+    retry_count: int = 0  # automatic page retries performed (0-2)
+    changes_made: Optional[str] = None
+    changes_log: list[ChangeLogEntry] = []
+    stage_diffs: list[StageDiff] = []
+    table_actions: list[TableActionLogEntry] = []
+    based_on_output_id: str
+    stale: bool = False
+
+
 class SessionDetail(BaseModel):
     session_id: str
     name: Optional[str]
@@ -174,6 +232,7 @@ class SessionDetail(BaseModel):
     acc: str = ""
     jinja_hazards: list[JinjaHazard] = []
     hidden_hazard_count: int = 0
+    cover_letter: Optional[CoverLetterInfo] = None
 
 
 class SessionSaveRequest(BaseModel):

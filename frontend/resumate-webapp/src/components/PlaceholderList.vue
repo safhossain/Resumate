@@ -9,7 +9,7 @@ const autoscroll = ref(true)
 const listEl = ref<HTMLUListElement | null>(null)
 
 watch(
-  () => session.placeholderList.length,
+  () => session.activePlaceholderList.length,
   async () => {
     if (!autoscroll.value || !listEl.value) return
     await nextTick()
@@ -77,7 +77,7 @@ function onDrop(idx: number) {
     resetDrag()
     return
   }
-  const keys = session.placeholderList.map((p) => p.key)
+  const keys = session.activePlaceholderList.map((p) => p.key)
   const [moved] = keys.splice(from, 1)
   keys.splice(idx, 0, moved)
   session.reorderPlaceholders(keys)
@@ -120,7 +120,7 @@ function onEditInput(raw: string) {
     editError.value = 'Key cannot be empty.'
   } else if (
     clean !== editingKey.value &&
-    Object.keys(session.placeholders).includes(clean)
+    Object.keys(session.activePlaceholders).includes(clean)
   ) {
     editError.value = `'${clean}' already exists.`
   } else {
@@ -191,7 +191,7 @@ function downloadJson(obj: Record<string, string>, filename: string) {
 function downloadPlaceholders() {
   const fields: Record<string, string> = {}
   const sensitiveFields: Record<string, string> = {}
-  for (const ph of session.placeholderList) {
+  for (const ph of session.activePlaceholderList) {
     if (ph.type === 'tailor') {
       fields[ph.key] = ph.selected_text
     } else {
@@ -204,10 +204,16 @@ function downloadPlaceholders() {
 </script>
 
 <template>
-  <div class="p-4 border-b border-gray-800" v-if="session.placeholderList.length">
+  <div class="p-4 border-b border-gray-800" v-if="session.activePlaceholderList.length">
     <div class="flex items-center justify-between mb-2">
       <div class="flex items-center gap-1.5">
-        <p class="text-xs text-gray-500 uppercase tracking-wider">Placeholders</p>
+        <p class="text-xs text-gray-500 uppercase tracking-wider">
+          Placeholders
+          <span
+            v-if="session.viewingCoverLetter"
+            class="ml-1 px-1.5 py-0.5 rounded bg-teal-900/40 text-teal-300 text-[9px] font-semibold normal-case tracking-normal"
+          >cover letter</span>
+        </p>
         <button
           class="flex items-center justify-center w-5 h-5 rounded text-gray-600 hover:text-blue-400 hover:bg-gray-700/50 transition-colors"
           title="Download fields.json and sensitive_fields.json"
@@ -233,7 +239,7 @@ function downloadPlaceholders() {
 
     <ul ref="listEl" class="space-y-1.5 max-h-56 overflow-y-auto pr-3">
       <li
-        v-for="(ph, idx) in session.placeholderList"
+        v-for="(ph, idx) in session.activePlaceholderList"
         :key="ph.key"
         :data-ph-key="ph.key"
         :draggable="dragKey === ph.key"

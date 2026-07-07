@@ -99,9 +99,25 @@ def _ranges_overlap(a_start: int, a_end: int, b_start: int, b_end: int) -> bool:
     return a_start < b_end and b_start < a_end
 
 
-def _tex_brace_warning(session: dict, text: str) -> str | None:
+def _doc_view(session: dict, doc: str) -> dict:
+    """The dict holding *doc*'s raw_text/placeholders/file_format.
+
+    ``doc="resume"`` is the session root (original layout); ``"cover_letter"``
+    is the optional sub-document slot.
+    """
+    if doc == "resume":
+        return session
+    if doc == "cover_letter":
+        cl = session.get("cover_letter")
+        if not cl or not cl.get("uploaded"):
+            raise HTTPException(404, "Session has no uploaded cover letter")
+        return cl
+    raise HTTPException(400, f"Invalid doc: {doc!r}")
+
+
+def _tex_brace_warning(view: dict, text: str) -> str | None:
     """Non-blocking advisory when a .tex selection has unbalanced braces."""
-    if session.get("file_format") != "tex":
+    if view.get("file_format") != "tex":
         return None
     balance = brace_balance(text)
     if balance > 0:
@@ -137,7 +153,8 @@ async def add_placeholder(body: PlaceholderCreate):
     except FileNotFoundError:
         raise HTTPException(404, "Session not found")
 
-    raw_text = session.get("raw_text", "")
+    view = _doc_view(session, body.doc)
+    raw_text = view.get("raw_text", "")
 
     if body.start_offset < 0 or body.end_offset > len(raw_text):
         raise HTTPException(400, "Offsets out of range")
@@ -155,10 +172,10 @@ async def add_placeholder(body: PlaceholderCreate):
     # For .tex files, flag selections with unbalanced curly braces.
     # This is non-blocking (placeholder is still created) but a warning is returned
     # so the frontend can show an amber advisory to the user.
-    tex_warning = _tex_brace_warning(session, actual_text)
+    tex_warning = _tex_brace_warning(view, actual_text)
 
     # Check for overlapping placeholders
-    for existing_ph in session["placeholders"].values():
+    for existing_ph in view["placeholders"].values():
         if _ranges_overlap(
             body.start_offset,
             body.end_offset,
@@ -170,7 +187,7 @@ async def add_placeholder(body: PlaceholderCreate):
                 f"Selection overlaps with existing placeholder '{existing_ph['key']}'",
             )
 
-    existing_keys = set(session["placeholders"].keys())
+    existing_keys = set(view["placeholders"].keys())
     if body.key:
         key = sanitize_key(body.key)
         if not key:
@@ -189,19 +206,21 @@ async def add_placeholder(body: PlaceholderCreate):
         start_offset=body.start_offset,
         end_offset=body.end_offset,
         value=body.value,
+        doc=body.doc,
     )
 
     return _ph_response(ph, warning=tex_warning)
 
 
 @router.patch("/placeholder/{session_id}/reorder")
-async def reorder_placeholders(session_id: str, body: PlaceholderReorderRequest):
+async def reorder_placeholders(session_id: str, body: PlaceholderReorderRequest, doc: str = "resume"):
     try:
         session = session_store.get_session(session_id)
     except FileNotFoundError:
         raise HTTPException(404, "Session not found")
 
-    existing = set(session["placeholders"].keys())
+    view = _doc_view(session, doc)
+    existing = set(view["placeholders"].keys())
     incoming = list(body.ordered_keys)
     if len(incoming) != len(set(incoming)):
         raise HTTPException(400, "ordered_keys contains duplicates")
@@ -210,12 +229,12 @@ async def reorder_placeholders(session_id: str, body: PlaceholderReorderRequest)
             400, "ordered_keys must contain exactly the existing placeholder keys"
         )
 
-    session_store.reorder_placeholders(session_id, incoming)
+    session_store.reorder_placeholders(session_id, incoming, doc=doc)
     return {"ok": True}
 
 
 @router.patch("/placeholder/{session_id}/{key}/resize", response_model=PlaceholderResponse)
-async def resize_placeholder(session_id: str, key: str, body: PlaceholderResize):
+async def resize_placeholder(session_id: str, key: str, body: PlaceholderResize, doc: str = "resume"):
     """Move a placeholder's start/end boundary to a new pair of offsets.
 
     Rejects (409) when the new range overlaps a *different* placeholder — this
@@ -226,11 +245,12 @@ async def resize_placeholder(session_id: str, key: str, body: PlaceholderResize)
     except FileNotFoundError:
         raise HTTPException(404, "Session not found")
 
-    phs = session["placeholders"]
+    view = _doc_view(session, doc)
+    phs = view["placeholders"]
     if key not in phs:
         raise HTTPException(404, f"Placeholder '{key}' not found")
 
-    raw_text = session.get("raw_text", "")
+    raw_text = view.get("raw_text", "")
     start, end = body.start_offset, body.end_offset
     if start < 0 or end > len(raw_text):
         raise HTTPException(400, "Offsets out of range")
@@ -254,7 +274,7 @@ async def resize_placeholder(session_id: str, key: str, body: PlaceholderResize)
     cur_val = current.get("value")
     new_val = new_text if (cur_val is not None and cur_val == current.get("selected_text")) else None
 
-    tex_warning = _tex_brace_warning(session, new_text)
+    tex_warning = _tex_brace_warning(view, new_text)
 
     ph = session_store.resize_placeholder(
         session_id=session_id,
@@ -263,18 +283,19 @@ async def resize_placeholder(session_id: str, key: str, body: PlaceholderResize)
         end_offset=end,
         selected_text=new_text,
         value=new_val,
+        doc=doc,
     )
 
     return _ph_response(ph, warning=tex_warning)
 
 
 @router.patch("/placeholder/{session_id}/{key}/rename")
-async def rename_placeholder(session_id: str, key: str, new_key: str):
+async def rename_placeholder(session_id: str, key: str, new_key: str, doc: str = "resume"):
     clean = sanitize_key(new_key)
     if not clean:
         raise HTTPException(400, "New key is empty after sanitization")
     try:
-        ph = session_store.rename_placeholder(session_id, key, clean)
+        ph = session_store.rename_placeholder(session_id, key, clean, doc=doc)
     except FileNotFoundError:
         raise HTTPException(404, "Session not found")
     except KeyError:
@@ -285,11 +306,11 @@ async def rename_placeholder(session_id: str, key: str, new_key: str):
 
 
 @router.patch("/placeholder/{session_id}/{key}/type")
-async def update_placeholder_type(session_id: str, key: str, new_type: str):
+async def update_placeholder_type(session_id: str, key: str, new_type: str, doc: str = "resume"):
     if new_type not in ("tailor", "sensitive"):
         raise HTTPException(400, f"Invalid type: {new_type!r}")
     try:
-        ph = session_store.update_placeholder_type(session_id, key, new_type)
+        ph = session_store.update_placeholder_type(session_id, key, new_type, doc=doc)
     except FileNotFoundError:
         raise HTTPException(404, "Session not found")
     except KeyError:
@@ -298,14 +319,15 @@ async def update_placeholder_type(session_id: str, key: str, new_type: str):
 
 
 @router.delete("/placeholder/{session_id}/{key}")
-async def delete_placeholder(session_id: str, key: str):
+async def delete_placeholder(session_id: str, key: str, doc: str = "resume"):
     try:
         session = session_store.get_session(session_id)
     except FileNotFoundError:
         raise HTTPException(404, "Session not found")
 
-    if key not in session["placeholders"]:
+    view = _doc_view(session, doc)
+    if key not in view["placeholders"]:
         raise HTTPException(404, f"Placeholder '{key}' not found")
 
-    session_store.remove_placeholder(session_id, key)
+    session_store.remove_placeholder(session_id, key, doc=doc)
     return {"ok": True}

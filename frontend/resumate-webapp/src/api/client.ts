@@ -37,6 +37,8 @@ export interface UploadResponse {
   hidden_hazard_count: number
 }
 
+export type DocKind = 'resume' | 'cover_letter'
+
 export interface PlaceholderCreate {
   session_id: string
   selected_text: string
@@ -45,6 +47,7 @@ export interface PlaceholderCreate {
   key?: string
   type: 'tailor' | 'sensitive'
   value?: string
+  doc?: DocKind
 }
 
 export interface PlaceholderResponse {
@@ -129,6 +132,51 @@ export interface SessionSummary {
   updated_at: string
 }
 
+/** The cover-letter sub-document attached to a resume session.
+ * `uploaded=false` means the slot only holds freeform-generated outputs. */
+export interface CoverLetterInfo {
+  uploaded: boolean
+  file_format: string
+  original_filename: string | null
+  rendered_html: string
+  raw_text: string
+  document_structure: DocumentElement[]
+  placeholders: Record<string, PlaceholderResponse>
+  template_generated: boolean
+  outputs: unknown[]
+  jinja_hazards: JinjaHazard[]
+  hidden_hazard_count: number
+  tex_pdf_url: string | null
+  stale: boolean
+}
+
+export interface CoverLetterUploadResponse {
+  session_id: string
+  cover_letter: CoverLetterInfo
+}
+
+export interface TableActionLogEntry {
+  description: string
+  status: 'applied' | 'rejected'
+  reason: string | null
+}
+
+export interface CoverLetterResponse {
+  output_id: string
+  mode: 'template' | 'freeform'
+  file_format: string
+  preview_html: string
+  download_url: string
+  page_info: PageInfo | null
+  retry_count: number
+  changes_made: string | null
+  changes_log: ChangeLogEntry[]
+  stage_diffs: StageDiff[]
+  table_actions: TableActionLogEntry[]
+  based_on_output_id: string
+  stale: boolean
+}
+
 export interface SessionDetail {
   session_id: string
   name: string | null
@@ -146,6 +194,7 @@ export interface SessionDetail {
   acc: string
   jinja_hazards: JinjaHazard[]
   hidden_hazard_count: number
+  cover_letter: CoverLetterInfo | null
 }
 
 export interface ModelsResponse {
@@ -171,16 +220,21 @@ export function addPlaceholder(data: PlaceholderCreate): Promise<PlaceholderResp
   })
 }
 
-export function removePlaceholder(sessionId: string, key: string): Promise<{ ok: boolean }> {
-  return request(`/placeholder/${sessionId}/${key}`, { method: 'DELETE' })
+export function removePlaceholder(
+  sessionId: string,
+  key: string,
+  doc: DocKind = 'resume',
+): Promise<{ ok: boolean }> {
+  return request(`/placeholder/${sessionId}/${key}?doc=${doc}`, { method: 'DELETE' })
 }
 
 export function updatePlaceholderType(
   sessionId: string,
   key: string,
   newType: 'tailor' | 'sensitive',
+  doc: DocKind = 'resume',
 ): Promise<PlaceholderResponse> {
-  return request(`/placeholder/${sessionId}/${key}/type?new_type=${newType}`, {
+  return request(`/placeholder/${sessionId}/${key}/type?new_type=${newType}&doc=${doc}`, {
     method: 'PATCH',
   })
 }
@@ -189,9 +243,10 @@ export function renamePlaceholder(
   sessionId: string,
   key: string,
   newKey: string,
+  doc: DocKind = 'resume',
 ): Promise<PlaceholderResponse> {
   return request(
-    `/placeholder/${sessionId}/${encodeURIComponent(key)}/rename?new_key=${encodeURIComponent(newKey)}`,
+    `/placeholder/${sessionId}/${encodeURIComponent(key)}/rename?new_key=${encodeURIComponent(newKey)}&doc=${doc}`,
     { method: 'PATCH' },
   )
 }
@@ -201,9 +256,10 @@ export function resizePlaceholder(
   key: string,
   startOffset: number,
   endOffset: number,
+  doc: DocKind = 'resume',
 ): Promise<PlaceholderResponse> {
   return request(
-    `/placeholder/${sessionId}/${encodeURIComponent(key)}/resize`,
+    `/placeholder/${sessionId}/${encodeURIComponent(key)}/resize?doc=${doc}`,
     {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -215,8 +271,9 @@ export function resizePlaceholder(
 export function reorderPlaceholders(
   sessionId: string,
   orderedKeys: string[],
+  doc: DocKind = 'resume',
 ): Promise<{ ok: boolean }> {
-  return request(`/placeholder/${sessionId}/reorder`, {
+  return request(`/placeholder/${sessionId}/reorder?doc=${doc}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ordered_keys: orderedKeys }),
@@ -273,4 +330,34 @@ export function deleteAllSessions(): Promise<{ ok: boolean }> {
 
 export function fetchModels(): Promise<ModelsResponse> {
   return request('/models')
+}
+
+/* ── cover letter ───────────────────────────────────────────────── */
+
+export async function uploadCoverLetter(
+  sessionId: string,
+  file: File,
+): Promise<CoverLetterUploadResponse> {
+  const fd = new FormData()
+  fd.append('session_id', sessionId)
+  fd.append('file', file)
+  const res = await fetch(`${BASE}/cover-letter/upload`, { method: 'POST', body: fd })
+  if (!res.ok) throw new Error(`${res.status}: ${await res.text()}`)
+  return res.json()
+}
+
+export function removeCoverLetter(sessionId: string): Promise<{ ok: boolean }> {
+  return request(`/cover-letter/${sessionId}`, { method: 'DELETE' })
+}
+
+export function generateCoverLetter(
+  sessionId: string,
+  outputId: string,
+  pages?: number | null,
+): Promise<CoverLetterResponse> {
+  return request('/cover-letter/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: sessionId, output_id: outputId, pages: pages ?? null }),
+  })
 }
