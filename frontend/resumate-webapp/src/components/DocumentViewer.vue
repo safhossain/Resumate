@@ -4,6 +4,7 @@ import { useSessionStore } from '../stores/session'
 import { usePipelineStore } from '../stores/pipeline'
 import { sanitizeKey } from '../stores/session'
 import type { JinjaHazard, PlaceholderResponse } from '../api/client'
+import { showFlash } from '../utils/flash'
 
 const session = useSessionStore()
 const pipeline = usePipelineStore()
@@ -666,6 +667,9 @@ async function doCreatePlaceholder(type: 'tailor' | 'sensitive', customKey?: str
     if (result?.warning) {
       showToast(result.warning, 'warning', 8000)
     }
+    if (result?.reserved_note) {
+      showFlash(result.reserved_note, 'info')
+    }
   } catch (e) {
     console.error('Failed to add placeholder:', e)
     const raw = e instanceof Error ? e.message : String(e)
@@ -1262,6 +1266,16 @@ watch(
             aria-label="Quick label tip"
           >i</span>
           <span><b class="text-gray-400">Quick label</b> (top bar toggle, on by default) lets you type a custom name right after marking a selection. Press <b class="text-gray-400">Enter</b> to confirm, or click away to fall back to the auto-generated name. Turn it off to skip the naming step entirely.</span>
+        </p>
+        <p
+          class="mt-2.5 pt-2 border-t border-teal-900/40 flex gap-2 text-[10px] text-teal-700/90 leading-relaxed"
+          role="note"
+        >
+          <span
+            class="flex-shrink-0 w-4 h-4 rounded-full border border-teal-700/60 text-teal-400 flex items-center justify-center text-[9px] font-semibold font-sans"
+            aria-label="Reserved keys tip"
+          >i</span>
+          <span><b class="text-teal-400">Reserved keys</b> must be <b class="text-amber-400">sensitive</b> (never sent to the LLM). If you name a placeholder <b class="text-gray-400 font-mono">date_0</b>, it is auto-set to sensitive. Highlight a stand-in date (e.g. <b class="text-gray-400">July 7, 2026</b>) where the letter date should appear — on <b class="text-gray-400">Tailor</b> or <b class="text-gray-400">Generate Cover Letter</b>, today's date in <b class="text-gray-400">your local timezone</b> is injected automatically (<b class="text-gray-400">Month Day, Year</b>).</span>
         </p>
         <p
           class="mt-2.5 pt-2 border-t border-gray-700/50 flex gap-2 text-[10px] text-gray-500 leading-relaxed"

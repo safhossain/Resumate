@@ -14,6 +14,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException
 
 from backend.constants import REMOVE_SENTINEL
+from backend.llm_integration.AI_API.api_scripts.api_gateway import model_tier
 from backend.llm_integration.AI_API.api_scripts.contracts import LLM_I, MOD_DEG
 from backend.llm_integration.LLM_CALL import CALL, DEFAULT_MODEL, MODELS
 from backend.pipeline import (
@@ -25,7 +26,10 @@ from backend.pipeline import (
     page_info_for,
     second_retry_fn,
 )
-from backend.parsers_and_generators.brace_utils import brace_balance
+from backend.parsers_and_generators.brace_utils import (
+    brace_balance,
+    format_brace_culprit_report,
+)
 from backend.parsers_and_generators.file_type_docx import DOCXf
 from backend.parsers_and_generators.file_type_tex_j2 import J2f
 from backend.parsers_and_generators.file_type_txt_j2 import TXTf
@@ -37,6 +41,7 @@ from ..models import (
     FieldDiff,
     GenerateTemplateRequest,
     GenerateTemplateResponse,
+    ModelInfo,
     ModelsResponse,
     PageInfoResponse,
     RetryRequest,
@@ -169,8 +174,14 @@ def _handler_class(fmt: str):
     return {"docx": DOCXf, "txt": TXTf, "tex": J2f}[fmt]
 
 
-def _split_placeholder_dicts(placeholders: dict) -> tuple[dict, dict]:
+def _split_placeholder_dicts(
+    placeholders: dict,
+    *,
+    timezone: str | None = None,
+) -> tuple[dict, dict]:
     """Return (tailor_fields, sensitive_fields) from the session placeholder map."""
+    from ..reserved_placeholders import inject_reserved_sensitive_values
+
     fields: dict[str, str] = {}
     sensitive: dict[str, str] = {}
     for key, ph in placeholders.items():
@@ -178,6 +189,7 @@ def _split_placeholder_dicts(placeholders: dict) -> tuple[dict, dict]:
             fields[key] = ph["selected_text"]
         elif ph["type"] == "sensitive":
             sensitive[key] = ph.get("value") or ph["selected_text"]
+    inject_reserved_sensitive_values(sensitive, timezone=timezone)
     return fields, sensitive
 
 
@@ -446,7 +458,9 @@ async def tailor(req: TailorRequest):
     template_path = session_store.template_file_path(req.session_id)
     out_dir = session_store.output_dir(req.session_id)
 
-    fields, sensitive_fields = _split_placeholder_dicts(session["placeholders"])
+    fields, sensitive_fields = _split_placeholder_dicts(
+        session["placeholders"], timezone=req.timezone,
+    )
     handler = _handler_for(fmt, template_path, out_dir)
     handler_cls = _handler_class(fmt)
     full_resume = handler.get_resume_str()
@@ -478,7 +492,20 @@ async def tailor(req: TailorRequest):
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
-    llm_resp = CALL(payload, model=model, page_hint=page_hint, baseline_fields=baseline_fields, file_format=fmt)
+    try:
+        llm_resp = CALL(
+            payload,
+            model=model,
+            page_hint=page_hint,
+            baseline_fields=baseline_fields,
+            file_format=fmt,
+        )
+    except Exception as exc:
+        # Provider quirks (e.g. Claude empty content → StopIteration) must not
+        # become opaque ASGI 500s with no UI message. Log the full text too:
+        # the UI toast is width-clipped and uvicorn only prints the status line.
+        print(f"LLM CALL FAILED [{req.session_id}] model={model}: {exc}")
+        raise HTTPException(502, f"LLM call failed: {exc}") from exc
     mod_fields = llm_resp["placeholders"]
     if fmt == "tex":
         mod_fields = _normalize_tex_values(mod_fields, fields)
@@ -515,9 +542,9 @@ async def tailor(req: TailorRequest):
         # Return partial response: LLM succeeded but render failed.
         # Build a .tex source preview so the user still sees the output.
         tex_source_preview = ""
+        candidates: list = []
         try:
             # The rendered .tex was written before gen_pdf was called; find it.
-            import glob as _glob
             candidates = sorted(
                 (session_store.output_dir(req.session_id)).glob("*.tex"),
                 key=lambda p: p.stat().st_mtime,
@@ -528,18 +555,37 @@ async def tailor(req: TailorRequest):
         except Exception:
             pass
 
+        # Fast deterministic hints (no LLM): likely .tex line(s) + placeholders
+        # whose brace depth drifted vs the pre-tailor values.
+        culprit_report = format_brace_culprit_report(
+            tex_source_preview or None,
+            mod_fields,
+            fields,
+        )
+        if culprit_report:
+            render_error = f"{render_error}\n\n{culprit_report}"
+        print(f"RENDER ERROR [{req.session_id}/{output_id}]: {render_error}")
+
+        # Always surface the real cause first — the badge tooltip used to be
+        # the only place that showed it, which made brace/pdflatex failures
+        # look like a generic "couldn't render" mystery.
+        err_block = (
+            '<div class="mb-3 rounded border border-red-800/70 bg-red-950/50 p-3">'
+            '<p class="text-red-300 text-sm font-semibold mb-1">PDF render failed</p>'
+            f'<p class="text-red-200/90 text-xs whitespace-pre-wrap leading-relaxed">'
+            f"{html_mod.escape(render_error)}</p>"
+            "</div>"
+        )
         if tex_source_preview:
             preview_html = (
-                '<p class="text-amber-400 text-sm mb-2 font-semibold">'
-                "PDF render failed — showing raw LaTeX source below.</p>"
+                err_block
+                + '<p class="text-amber-400/90 text-xs mb-2">'
+                "Showing raw LaTeX source below (no PDF was produced).</p>"
                 f'<pre class="text-xs text-gray-300 whitespace-pre-wrap overflow-x-auto">'
                 f"{html_mod.escape(tex_source_preview)}</pre>"
             )
         else:
-            preview_html = (
-                '<p class="text-red-400 text-sm">'
-                f"PDF render failed: {html_mod.escape(render_error)}</p>"
-            )
+            preview_html = err_block
 
         output_info = {
             "output_id": output_id,
@@ -754,7 +800,9 @@ async def retry(req: RetryRequest):
     job_posting = prev_output["job_posting"]
     acc = prev_output["acc"]
 
-    original_fields, sensitive_fields = _split_placeholder_dicts(session["placeholders"])
+    original_fields, sensitive_fields = _split_placeholder_dicts(
+        session["placeholders"], timezone=req.timezone,
+    )
 
     handler = _handler_for(fmt, template_path, out_dir)
     full_resume = handler.get_resume_str()
@@ -777,14 +825,18 @@ async def retry(req: RetryRequest):
     }
 
     retry_fn = second_retry_fn(_handler_class(fmt))
-    llm_resp = retry_fn(
-        payload,
-        actual_pages=actual,
-        target_pages=pages,
-        last_page_fill_pct=fill,
-        mbp_analysis=mbp,
-        model=model,
-    )
+    try:
+        llm_resp = retry_fn(
+            payload,
+            actual_pages=actual,
+            target_pages=pages,
+            last_page_fill_pct=fill,
+            mbp_analysis=mbp,
+            model=model,
+        )
+    except Exception as exc:
+        print(f"LLM CALL FAILED [{req.session_id}] model={model} manual_retry: {exc}")
+        raise HTTPException(502, f"LLM call failed: {exc}") from exc
 
     new_mod = llm_resp["placeholders"]
     if is_tex:
@@ -915,4 +967,7 @@ async def retry(req: RetryRequest):
 
 @router.get("/models", response_model=ModelsResponse)
 async def list_models():
-    return ModelsResponse(models=list(MODELS.keys()), default_model=DEFAULT_MODEL)
+    return ModelsResponse(
+        models=[ModelInfo(key=key, tier=model_tier(key)) for key in MODELS],
+        default_model=DEFAULT_MODEL,
+    )

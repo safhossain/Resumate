@@ -55,3 +55,8 @@ def locked_endpoint(kind: str):
         return wrapper
 
     return deco
+
+
+def active_run_kind(session_id: str) -> str | None:
+    """Return the in-flight run kind for *session_id*, or ``None``."""
+    return _ACTIVE.get(session_id)

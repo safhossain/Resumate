@@ -31,7 +31,7 @@ Make sure to have:
 - pdflatex - required for .tex -> PDF rendering
 - Ollama (optional) - for local LLM inference
 
-- python packages in project-root/requirements.txt
+- python packages in project-root/requirements.txt (use a project venv; activate it before `npm run dev` — the `dev` script calls whichever `uvicorn` is on PATH)
     > pip install -r requirements.txt
 
 - node deps (root+frontend)
@@ -39,7 +39,10 @@ Make sure to have:
 
     > npm install --prefix frontend/resumate-webapp
 
-- Configure your LLM API keys by editing `backend/llm_integration/AI_API/.env`
+- Configure your LLM API keys by editing `backend/llm_integration/AI_API/.env`.
+  Only the providers you use need keys:
+  `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`,
+  `DEEPSEEK_API_KEY`, `XAI_API_KEY`, `MOONSHOT_API_KEY`.
 
 ### Option 1: GUI
 From project root: starts FastAPI + Vue dev server together. Run in terminal:
@@ -48,19 +51,41 @@ From project root: starts FastAPI + Vue dev server together. Run in terminal:
 API:    http://localhost:8000
 UI:     http://localhost:5173
 
+The UI comes up before the API on a cold start; it polls `/api/health` and shows "Loading sessions…" until the backend has finished importing, then loads models + saved sessions automatically.
+
 Option to run the above two services separately:
 Terminal 1:
-> uvicorn backend.api.main:app --reload
+> uvicorn backend.api.main:app --reload --reload-dir backend
 
 Terminal 2:
 > npm run dev --prefix frontend/resumate-webapp
 
 ### Option 2: CLI ONLY
-Default (uses all default flags)
+Default (uses all default flags; LLM default is `claude/sonnet-5`)
 > python -m backend.main
 
 Help:
 > python -m backend.main -h
+
+#### LLM models
+Keys live in `backend/llm_integration/AI_API/api_scripts/api_gateway.py` (`MODELS`).
+CLI `-m` / `--model` and the webapp both default to `claude/sonnet-5` (`DEFAULT_MODEL` in `LLM_CALL.py`).
+
+| Key | Provider | Role |
+|---|---|---|
+| `claude/opus-5` | Anthropic | flagship |
+| `claude/sonnet-5` | Anthropic | medium (**default**) |
+| `claude/haiku-4.5` | Anthropic | light |
+| `openai/gpt-6-astra` | OpenAI | flagship |
+| `openai/gpt-5.6-terra` | OpenAI | medium |
+| `openai/gpt-5.6-luna` | OpenAI | light |
+| `gemini/gemini-3.1-pro` | Gemini | flagship |
+| `gemini/gemini-3.8-flash` | Gemini | light |
+| `deepseek/v4-pro` | DeepSeek | flagship |
+| `deepseek/flash` | DeepSeek | light |
+| `xai/grok-4.6` | xAI | flagship |
+| `xai/grok-4.3` | xAI | light |
+| `kimi/k2.6` | Moonshot / Kimi | light |
 
 #### Examples:
 
@@ -68,19 +93,19 @@ Help:
 > python -m backend.main examples
 
 2. Choose model + posting
-> python -m backend.main -m claude/sonnet-4.6 -p posting_4.txt
+> python -m backend.main -m claude/sonnet-5 -p posting_4.txt
 
 3. High modification degree + faux skills
-> python -m backend.main -m deepseek/chat -p posting_2.txt --moddeg high --faux
+> python -m backend.main -m deepseek/flash -p posting_2.txt --moddeg high --faux
 
 4. Render as LaTeX/PDF
-> python -m backend.main -m claude/sonnet-4.6 -p posting_4.txt -f tex
+> python -m backend.main -m claude/sonnet-5 -p posting_4.txt -f tex
 
 5. Limit to 1 page (retries automatically if exceeded)
-> python -m backend.main -m deepseek/chat -p posting_2.txt --pages 1
+> python -m backend.main -m deepseek/flash -p posting_2.txt --pages 1
 
 6. 1-page limit, auto-confirm second retry without prompting
-> python -m backend.main -m claude/sonnet-4.6 -p posting_1.txt -f tex --pages 1 -y
+> python -m backend.main -m claude/sonnet-5 -p posting_1.txt -f tex --pages 1 -y
 
 7. Use a local Ollama model
 > python -m backend.main -m ollama/qwen2.5:14b -p posting_1.txt
@@ -89,7 +114,7 @@ Help:
 #### Debugging
 
 1. Output just a raw LLM stream; no file writes
-> python -m backend.main -m claude/sonnet-4.6 -p posting_4.txt -o stream
+> python -m backend.main -m claude/sonnet-5 -p posting_4.txt -o stream
 
 2. Skip LLM: just render template with original placeholders
 > python -m backend.main -n -p posting_3.txt -f doc

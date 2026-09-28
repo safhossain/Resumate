@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
-import type { TailorResponse, ModelsResponse, CoverLetterResponse } from '../api/client'
+import type { TailorResponse, ModelsResponse, ModelInfo, CoverLetterResponse } from '../api/client'
 import {
   tailorResume as apiTailor,
   retryTailor as apiRetry,
@@ -8,11 +8,14 @@ import {
   updateSessionAcc as apiUpdateAcc,
   generateCoverLetter as apiGenerateCl,
 } from '../api/client'
+import { userTimezone } from '../utils/reservedKeys'
+import { showFlash } from '../utils/flash'
 import { useSessionStore } from './session'
 
 export const usePipelineStore = defineStore('pipeline', () => {
   /* ── config ─────────────────────────────────────────────────────── */
-  const models = ref<string[]>([])
+  /** Available models with their pricing tier (from GET /models). */
+  const models = ref<ModelInfo[]>([])
   const defaultModel = ref<string>('')
   const model = ref<string>('')
   const moddeg = ref<string>('low')
@@ -60,7 +63,8 @@ export const usePipelineStore = defineStore('pipeline', () => {
       defaultModel.value = res.default_model
       if (!model.value) model.value = res.default_model
     } catch {
-      /* backend not reachable yet — leave empty */
+      /* backend not reachable — leave empty; session.bootstrap() waits for
+       * /health before calling this, so this is only hit on a real failure */
     }
   }
 
@@ -80,10 +84,12 @@ export const usePipelineStore = defineStore('pipeline', () => {
         moddeg: moddeg.value,
         faux: faux.value,
         pages: pages.value,
+        timezone: userTimezone(),
       })
       ok = true
     } catch (e: unknown) {
       error.value = e instanceof Error ? e.message : String(e)
+      showFlash(error.value, 'error', 8000)
     } finally {
       isTailoring.value = false
     }
@@ -101,10 +107,12 @@ export const usePipelineStore = defineStore('pipeline', () => {
       latestOutput.value = await apiRetry(
         session.sessionId,
         latestOutput.value.output_id,
+        userTimezone(),
       )
       ok = true
     } catch (e: unknown) {
       error.value = e instanceof Error ? e.message : String(e)
+      showFlash(error.value, 'error', 8000)
     } finally {
       isRetrying.value = false
     }
@@ -140,6 +148,7 @@ export const usePipelineStore = defineStore('pipeline', () => {
         session.sessionId,
         latestOutput.value.output_id,
         effPages,
+        userTimezone(),
       )
       await session.refreshCoverLetter().catch(() => {})
     } catch (e: unknown) {

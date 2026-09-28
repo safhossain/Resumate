@@ -34,7 +34,7 @@ from backend.llm_integration.COVER_LETTER_CALL import CL_CALL_FREEFORM, CL_CALL_
 from backend.llm_integration.LLM_CALL import DEFAULT_MODEL, MODELS
 from backend.pipeline import build_context, build_run_meta, page_info_for
 
-from ..locks import locked_endpoint
+from ..locks import active_run_kind, locked_endpoint
 from ..models import (
     ChangeLogEntry,
     CoverLetterGenerateRequest,
@@ -71,6 +71,19 @@ async def upload_cover_letter(session_id: str = Form(...), file: UploadFile = Fi
         session = session_store.get_session(session_id)
     except FileNotFoundError:
         raise HTTPException(404, "Session not found")
+
+    busy = active_run_kind(session_id)
+    if busy is not None:
+        raise HTTPException(
+            409,
+            f"A {'resume tailoring' if busy == 'resume' else 'cover-letter generation'} run "
+            "is already in progress for this session. Wait for it to finish.",
+        )
+
+    # Replace: wipe prior CL files/outputs before writing the new original (handles
+    # format changes e.g. docx → tex leaving stale cl_original.docx behind).
+    if session.get("cover_letter"):
+        session_store.clear_cover_letter_artifacts(session_id)
 
     filename = file.filename or "cover_letter"
     suffix = Path(filename).suffix.lower()
@@ -255,7 +268,9 @@ def _generate_template_mode(
     template_path = session_store.template_file_path(session_id, doc="cover_letter")
     out_dir = session_store.cl_output_dir(session_id)
 
-    fields, sensitive_fields = _split_placeholder_dicts(cl["placeholders"])
+    fields, sensitive_fields = _split_placeholder_dicts(
+        cl["placeholders"], timezone=req.timezone,
+    )
     handler = _handler_for(fmt, template_path, out_dir)
     cl_full_text = handler.get_resume_str()
 
@@ -296,10 +311,16 @@ def _generate_template_mode(
     attempt = 0
     retry_info: dict | None = None
     while True:
-        resp = CL_CALL_TEMPLATE(
-            payload, model=model, page_hint=pages,
-            table_state=pre_state, retry_info=retry_info,
-        )
+        try:
+            resp = CL_CALL_TEMPLATE(
+                payload, model=model, page_hint=pages,
+                table_state=pre_state, retry_info=retry_info,
+            )
+        except Exception as exc:
+            # Same contract as /tailor: provider failures are a 502 with the
+            # real message (and logged in full), not an opaque ASGI 500.
+            print(f"CL LLM CALL FAILED [{req.session_id}] model={model} attempt={attempt}: {exc}")
+            raise HTTPException(502, f"LLM call failed: {exc}") from exc
         mod_fields = resp.get("placeholders") or {}
         # Guard: only accept known keys, fill any the LLM dropped.
         mod_fields = {k: mod_fields.get(k, v) for k, v in fields.items()}
@@ -443,7 +464,11 @@ def _generate_freeform_mode(
         "acc": acc,
         "faux": faux,
     }
-    resp = CL_CALL_FREEFORM(payload, markers, model=model)
+    try:
+        resp = CL_CALL_FREEFORM(payload, markers, model=model)
+    except Exception as exc:
+        print(f"CL LLM CALL FAILED [{session_id}] model={model} mode=freeform: {exc}")
+        raise HTTPException(502, f"LLM call failed: {exc}") from exc
     letter = resp.get("cover_letter_text") or ""
     if not letter.strip():
         raise HTTPException(502, "LLM returned an empty cover letter")

@@ -255,12 +255,12 @@ def set_cover_letter(session_id: str, cl_data: dict) -> dict:
     return data
 
 
-def remove_cover_letter(session_id: str) -> None:
-    """Detach the cover-letter document and delete its files (outputs kept
-    only in memory of the session JSON are removed too)."""
-    data = _load(session_id)
-    data.pop("cover_letter", None)
-    _save(session_id, data)
+def clear_cover_letter_artifacts(session_id: str) -> None:
+    """Delete on-disk cover-letter source, template, and output files.
+
+    Used before replacing an uploaded cover letter and by ``remove_cover_letter``.
+    Does not modify ``session.json``.
+    """
     sdir = _session_dir(session_id)
     for f in sdir.glob("cl_original.*"):
         f.unlink(missing_ok=True)
@@ -269,6 +269,14 @@ def remove_cover_letter(session_id: str) -> None:
     cl_out = cl_output_dir(session_id)
     if cl_out.exists():
         shutil.rmtree(cl_out, ignore_errors=True)
+
+
+def remove_cover_letter(session_id: str) -> None:
+    """Detach the cover-letter document and delete its files."""
+    data = _load(session_id)
+    data.pop("cover_letter", None)
+    _save(session_id, data)
+    clear_cover_letter_artifacts(session_id)
 
 
 def update_cover_letter(session_id: str, updates: dict) -> dict:

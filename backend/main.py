@@ -419,26 +419,26 @@ if __name__ == "__main__":
 
     _EXAMPLES = """\
 Examples:
-  # Default run (deepseek, posting_1, low mod, no faux)
+  # Default run (claude/sonnet-5, posting_1, low mod, no faux)
   python -m backend.main
 
   # Claude, specific posting, render as .tex
-  python -m backend.main -m claude/sonnet-4.6 -p posting_4.txt -f tex
+  python -m backend.main -m claude/sonnet-5 -p posting_4.txt -f tex
 
   # Aggressive rewrite with faux skills enabled
-  python -m backend.main -m deepseek/chat -p posting_2.txt --moddeg high --faux
+  python -m backend.main -m deepseek/flash -p posting_2.txt --moddeg high --faux
 
   # Debug: see raw LLM output without writing a file
-  python -m backend.main -m claude/sonnet-4.6 -p posting_4.txt -o stream
+  python -m backend.main -m claude/sonnet-5 -p posting_4.txt -o stream
 
   # Skip LLM, just render template with original placeholders
   python -m backend.main -n -p posting_3.txt -f doc
 
   # Limit output to 1 page (docx or tex; retries if exceeded)
-  python -m backend.main -m deepseek/chat -p posting_2.txt --pages 1
+  python -m backend.main -m deepseek/flash -p posting_2.txt --pages 1
 
   # 1-page limit, auto-confirm the second retry without prompting
-  python -m backend.main -m claude/sonnet-4.6 -p posting_1.txt -f tex --pages 1 -y\
+  python -m backend.main -m claude/sonnet-5 -p posting_1.txt -f tex --pages 1 -y\
 """
 
     if "examples" in sys.argv:

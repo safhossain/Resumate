@@ -4,23 +4,83 @@ import os
 from typing import Optional
 from dotenv import load_dotenv
 
-import anthropic
-from openai import OpenAI
-import google.genai as genai
-from google.genai import types as genai_types
+# NOTE: provider SDKs (anthropic, openai, google.genai) are imported lazily
+# inside the handler functions below, never at module scope. Together they
+# pull in ~1,850 modules and dominated the FastAPI cold start (the webapp
+# imports this module via LLM_CALL -> pipeline -> tailor.py). Keep new
+# providers lazy as well.
 
 from .contracts import LLM_I, LLM_O
 
 load_dotenv()
 
+# Official token prices ($ / 1M tokens) as of 2026-09-20. Tiers are relative
+# WITHIN a provider (flagship=high, mid=medium, cheap=light). Headline rates:
+# short-context / standard / peak cache-miss. Recheck the URL if prices drift.
+#
+# key                     in      out     docs
+# claude/opus-5           $5      $25     https://platform.claude.com/docs/en/about-claude/pricing
+# claude/sonnet-5         $2      $10     https://platform.claude.com/docs/en/about-claude/pricing
+# claude/haiku-4.5        $1      $5      https://platform.claude.com/docs/en/about-claude/pricing
+# openai/gpt-6-astra      $10     $50     https://developers.openai.com/api/docs/models
+# openai/gpt-5.6-terra    $2      $12     https://developers.openai.com/api/docs/models
+# openai/gpt-5.6-luna     $0.20   $1.20   https://developers.openai.com/api/docs/models
+# gemini/gemini-3.1-pro   $2      $12     https://ai.google.dev/gemini-api/docs/pricing  (<=200k)
+# gemini/gemini-3.8-flash $0.75   $3.75   https://ai.google.dev/gemini-api/docs/pricing  (promo thru 2026-12-31)
+# deepseek/v4-pro         $1.32   $3.96   https://api-docs.deepseek.com/quick_start/pricing  (peak, cache miss)
+# deepseek/flash          $0.30   $1.20   https://api-docs.deepseek.com/quick_start/pricing  (peak, cache miss)
+# xai/grok-4.6            $2      $6      https://docs.x.ai/developers/pricing  (<200k)
+# xai/grok-4.3            $1.25   $2.50   https://docs.x.ai/developers/pricing  (<200k)
+# kimi/k2.6               $0.95   $4      https://platform.kimi.ai/docs/pricing/chat
+#
+# DeepSeek: only two chat models exist (v4-pro + flash); deepseek-chat/reasoner
+# retired 2026-07-24. xAI: no public mini; grok-4.3 is the cheaper general text
+# model vs flagship grok-4.6. Kimi: k2.6 is the latest general-purpose (non-
+# flagship) model; k3 is flagship, k2.7-code is coding-only.
+
+MODEL_TIERS = ("high", "medium", "light")
+
+# Claude output budget. `max_tokens` is a hard cap on thinking + visible text
+# combined. 4096 was sized for Claude 4.6 (no thinking by default); Opus 5 /
+# Sonnet 5 run adaptive thinking by default and use a tokenizer that yields
+# ~30% more tokens for the same text, so a full resume tailor (~40 keys of
+# LaTeX-heavy JSON + changes_made) ran out of budget before any `text` block
+# was emitted -> stop_reason="max_tokens", no JSON. This is a ceiling, not
+# spend: only generated tokens are billed.
+CLAUDE_MAX_TOKENS = 16_000
+
+# Effort for Claude models whose thinking is adaptive-and-on by default
+# (`"thinking": "adaptive"` below). Lower effort scales thinking down for this
+# one-shot JSON rewrite. We deliberately do NOT send thinking={type:"disabled"}:
+# Opus 5 rejects it above effort "high" and Anthropic warns that Opus 5 with
+# thinking off can leak internal tags into text. Haiku 4.5 is extended-thinking
+# only (off by default; `adaptive` -> 400), so it gets no thinking/effort config.
+CLAUDE_ADAPTIVE_EFFORT = "low"
+
 MODELS: dict[str, dict] = {
-    "claude/sonnet-4.6":    {"provider": "claude",   "model_id": "claude-sonnet-4-6"},
-    "claude/opus-4.6":      {"provider": "claude",   "model_id": "claude-opus-4-6"},
-    "openai/gpt-5.4":       {"provider": "openai",   "model_id": "gpt-5.4"},
-    "gemini/gemini-3-flash": {"provider": "gemini",  "model_id": "gemini-3-flash-preview"},
-    "deepseek/chat":         {"provider": "deepseek", "model_id": "deepseek-chat"},
-    "xai/grok-3":            {"provider": "xai",      "model_id": "grok-3"},
+    "claude/opus-5":          {"provider": "claude",   "model_id": "claude-opus-5",            "tier": "high",   "thinking": "adaptive"},
+    "claude/sonnet-5":        {"provider": "claude",   "model_id": "claude-sonnet-5",          "tier": "medium", "thinking": "adaptive"},
+    "claude/haiku-4.5":       {"provider": "claude",   "model_id": "claude-haiku-4-5",         "tier": "light"},
+    "openai/gpt-6-astra":     {"provider": "openai",   "model_id": "gpt-6-astra",              "tier": "high"},
+    "openai/gpt-5.6-terra":   {"provider": "openai",   "model_id": "gpt-5.6-terra",            "tier": "medium"},
+    "openai/gpt-5.6-luna":    {"provider": "openai",   "model_id": "gpt-5.6-luna",             "tier": "light"},
+    "gemini/gemini-3.1-pro":  {"provider": "gemini",   "model_id": "gemini-3.1-pro-preview",   "tier": "high"},
+    "gemini/gemini-3.8-flash":{"provider": "gemini",   "model_id": "gemini-3.8-flash",         "tier": "light"},
+    "deepseek/v4-pro":        {"provider": "deepseek", "model_id": "deepseek-v4-pro",          "tier": "high"},
+    "deepseek/flash":         {"provider": "deepseek", "model_id": "deepseek-flash",           "tier": "light"},
+    "xai/grok-4.6":           {"provider": "xai",      "model_id": "grok-4.6",                 "tier": "high"},
+    "xai/grok-4.3":           {"provider": "xai",      "model_id": "grok-4.3",                 "tier": "light"},
+    "kimi/k2.6":              {"provider": "kimi",     "model_id": "kimi-k2.6",                "tier": "light"},
 }
+
+
+def model_tier(model_key: str) -> str:
+    """Return the relative token-pricing tier for *model_key* (default ``medium``)."""
+    entry = MODELS.get(model_key)
+    if not entry:
+        return "medium"
+    tier = entry.get("tier", "medium")
+    return tier if tier in MODEL_TIERS else "medium"
 
 
 def _build_messages(system: Optional[str], prompt: str) -> list[dict]:
@@ -32,35 +92,176 @@ def _build_messages(system: Optional[str], prompt: str) -> list[dict]:
     return messages
 
 
-def _claude_ask(model_id: str, prompt: str, system: Optional[str]) -> str:
-    client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
+def _claude_usage_str(msg) -> str:
+    """Compact ``in=…/out=…`` token usage for error messages (empty if absent)."""
+    usage = getattr(msg, "usage", None)
+    if usage is None:
+        return ""
+    return (
+        f", usage in={getattr(usage, 'input_tokens', '?')}"
+        f"/out={getattr(usage, 'output_tokens', '?')}"
+    )
+
+
+def _claude_text_from_message(msg) -> str:
+    """Extract the text block from an Anthropic message, or raise a clear error.
+
+    ``next(...)`` on an empty generator raises ``StopIteration``, which Python
+    turns into ``RuntimeError: coroutine raised StopIteration`` inside FastAPI
+    and surfaces as an opaque 500. Prefer an explicit message that includes
+    stop_reason / block types / token usage so the UI and server log show
+    what went wrong.
+    """
+    text_block = next((b for b in msg.content if getattr(b, "type", None) == "text"), None)
+    if text_block is not None:
+        return text_block.text
+    types = [getattr(b, "type", type(b).__name__) for b in (msg.content or [])]
+    stop = getattr(msg, "stop_reason", None)
+    raise RuntimeError(
+        f"Claude returned no text content (stop_reason={stop!r}, "
+        f"content block types={types}{_claude_usage_str(msg)}). "
+        "Often caused by max_tokens cut-off (thinking + text share the budget), "
+        "a refusal, or a tool/thinking-only reply."
+    )
+
+
+def _claude_model_entry(model_id: str) -> dict:
+    """Reverse-lookup the MODELS entry for an Anthropic *model_id* (or ``{}``)."""
+    return next((e for e in MODELS.values() if e.get("model_id") == model_id), {})
+
+
+def _claude_kwargs(
+    model_id: str,
+    prompt: str,
+    system: Optional[str],
+    schema: Optional[dict],
+    max_tokens: int,
+) -> dict:
+    """Build ``messages.create`` kwargs with per-model thinking/effort settings.
+
+    * Adaptive-thinking models (Opus 5 / Sonnet 5): thinking stays on (their
+      default) but effort is lowered to ``CLAUDE_ADAPTIVE_EFFORT`` so it does not
+      eat the output budget on a one-shot JSON rewrite.
+    * Extended-only models (Haiku 4.5): no thinking/effort keys at all --
+      thinking is off by default there and ``effort``/``adaptive`` are rejected.
+    """
     kwargs: dict = {
         "model": model_id,
-        "max_tokens": 4096,
+        "max_tokens": max_tokens,
         "messages": [{"role": "user", "content": prompt}],
     }
     if system:
         kwargs["system"] = system
-    msg = client.messages.create(**kwargs)
-    text_block = next(b for b in msg.content if b.type == "text")
-    return text_block.text
+    output_config: dict = {}
+    if schema is not None:
+        output_config["format"] = {"type": "json_schema", "schema": schema}
+    if _claude_model_entry(model_id).get("thinking") == "adaptive":
+        output_config["effort"] = CLAUDE_ADAPTIVE_EFFORT
+    if output_config:
+        kwargs["output_config"] = output_config
+    return kwargs
+
+
+def _claude_create_text(
+    model_id: str, prompt: str, system: Optional[str], schema: Optional[dict]
+) -> str:
+    """Call the Messages API and return the text block.
+
+    If the reply hit ``max_tokens`` without producing any text, retry once with
+    double the budget before giving up -- adaptive thinking can occasionally
+    overrun even a generous cap, and the retry is cheap relative to a failed run.
+    """
+    import anthropic
+
+    client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
+    budget = CLAUDE_MAX_TOKENS
+    for attempt in range(2):
+        msg = client.messages.create(**_claude_kwargs(model_id, prompt, system, schema, budget))
+        try:
+            return _claude_text_from_message(msg)
+        except RuntimeError:
+            truncated = getattr(msg, "stop_reason", None) == "max_tokens"
+            if attempt == 0 and truncated:
+                print(
+                    f"[claude] {model_id}: no text block at max_tokens={budget}"
+                    f"{_claude_usage_str(msg)}; retrying with {budget * 2}"
+                )
+                budget *= 2
+                continue
+            raise
+    raise AssertionError("unreachable")
+
+
+def _claude_ask(model_id: str, prompt: str, system: Optional[str]) -> str:
+    return _claude_create_text(model_id, prompt, system, schema=None)
+
 
 def _claude_ask_json(model_id: str, prompt: str, schema: dict, system: Optional[str]) -> LLM_O:
-    client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
+    return json.loads(_claude_create_text(model_id, prompt, system, schema=schema))
+
+
+# OpenAI Responses API (OpenAI + xAI). Kimi's /responses endpoint currently
+# only documents kimi-k3, so Kimi k2.6 stays on Chat Completions below.
+# store=False: do not persist resume/posting text on the provider's servers
+# (OpenAI stores Responses by default for new accounts; xAI stores 30 days).
+def _responses_ask(
+    model_id: str,
+    api_key: str,
+    base_url: Optional[str],
+    prompt: str,
+    system: Optional[str],
+) -> str:
+    from openai import OpenAI
+
+    client = OpenAI(api_key=api_key, base_url=base_url)
     kwargs: dict = {
         "model": model_id,
-        "max_tokens": 4096,
-        "messages": [{"role": "user", "content": prompt}],
-        "output_config": {"format": {"type": "json_schema", "schema": schema}},
+        "input": prompt,
+        "store": False,
     }
     if system:
-        kwargs["system"] = system
-    msg = client.messages.create(**kwargs)
-    text_block = next(b for b in msg.content if b.type == "text")
-    return json.loads(text_block.text)
+        kwargs["instructions"] = system
+    resp = client.responses.create(**kwargs)
+    return resp.output_text or ""
 
 
-# OpenAI-compatible (OpenAI + xAI share the same interface)
+def _responses_ask_json(
+    model_id: str,
+    api_key: str,
+    base_url: Optional[str],
+    prompt: str,
+    schema: dict,
+    system: Optional[str],
+) -> LLM_O:
+    from openai import OpenAI
+
+    client = OpenAI(api_key=api_key, base_url=base_url)
+    kwargs: dict = {
+        "model": model_id,
+        "input": prompt,
+        "store": False,
+        "text": {
+            "format": {
+                "type": "json_schema",
+                "name": "response",
+                "strict": True,
+                "schema": schema,
+            }
+        },
+    }
+    if system:
+        kwargs["instructions"] = system
+    resp = client.responses.create(**kwargs)
+    text = resp.output_text or ""
+    if not text.strip():
+        status = getattr(resp, "status", None)
+        raise RuntimeError(
+            f"Responses API returned empty output_text (status={status!r}, model={model_id!r})"
+        )
+    return json.loads(text)
+
+
+# Chat Completions — kept for Kimi (k2.6 is documented on this endpoint, not /responses)
 def _openai_ask(
     model_id: str,
     api_key: str,
@@ -68,6 +269,7 @@ def _openai_ask(
     prompt: str,
     system: Optional[str],
 ) -> str:
+    from openai import OpenAI
 
     client = OpenAI(api_key=api_key, base_url=base_url)
     messages = _build_messages(system, prompt)
@@ -82,7 +284,8 @@ def _openai_ask_json(
     schema: dict,
     system: Optional[str],
 ) -> LLM_O:
-    
+    from openai import OpenAI
+
     client = OpenAI(api_key=api_key, base_url=base_url)
     messages = _build_messages(system, prompt)
     resp = client.chat.completions.create(
@@ -97,6 +300,9 @@ def _openai_ask_json(
 
 
 def _gemini_ask(model_id: str, prompt: str, system: Optional[str]) -> str:
+    import google.genai as genai
+    from google.genai import types as genai_types
+
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
     config = genai_types.GenerateContentConfig(
         system_instruction=system,
@@ -121,6 +327,10 @@ def _gemini_ask_json(model_id: str, prompt: str, schema: dict, system: Optional[
 # DeepSeek
 # DeepSeek supports json_object but not json_schema, so the schema is
 # serialised into the system prompt and validated client-side (with retries).
+# V4 models think by default and reasoning shares `max_tokens` with the answer
+# (max output 384K), so keep the cap generous -- same failure class as Claude.
+DEEPSEEK_MAX_TOKENS = 16_000
+
 def _deepseek_ask(model_id: str, prompt: str, system: Optional[str]) -> str:
     from openai import OpenAI
 
@@ -144,7 +354,7 @@ def _deepseek_ask_json(model_id: str, prompt: str, schema: dict, system: Optiona
     for _ in range(3):
         resp = client.chat.completions.create(
             model=model_id,
-            max_tokens=4096,
+            max_tokens=DEEPSEEK_MAX_TOKENS,
             response_format={"type": "json_object"},
             messages=messages,
         )
@@ -178,9 +388,20 @@ def _ollama_llm_ask_json(model_id: str, prompt: str, schema: dict, system: Optio
 
 
 # Provider registry
-# OpenAI and xAI speak the same wire protocol, differing only in the API-key
-# env var and base URL. The env var is read lazily (inside the closures) so
-# importing this module never requires keys for providers you don't use.
+# Env vars are read lazily (inside the closures) so importing this module
+# never requires keys for providers you don't use.
+def _make_responses_text(env_var: str, base_url: Optional[str]):
+    def handler(model_id: str, prompt: str, system: Optional[str]) -> str:
+        return _responses_ask(model_id, os.environ[env_var], base_url, prompt, system)
+    return handler
+
+
+def _make_responses_json(env_var: str, base_url: Optional[str]):
+    def handler(model_id: str, prompt: str, schema: dict, system: Optional[str]) -> LLM_O:
+        return _responses_ask_json(model_id, os.environ[env_var], base_url, prompt, schema, system)
+    return handler
+
+
 def _make_openai_text(env_var: str, base_url: Optional[str]):
     def handler(model_id: str, prompt: str, system: Optional[str]) -> str:
         return _openai_ask(model_id, os.environ[env_var], base_url, prompt, system)
@@ -196,12 +417,16 @@ def _make_openai_json(env_var: str, base_url: Optional[str]):
 # provider -> (text_handler, json_handler)
 #   text_handler(model_id, prompt, system) -> str
 #   json_handler(model_id, prompt, schema, system) -> LLM_O
+# OpenAI + xAI: Responses API. Kimi k2.6: Chat Completions (their /responses
+# docs currently list only kimi-k3). DeepSeek stays on json_object.
 _PROVIDERS: dict[str, tuple] = {
     "claude":   (_claude_ask, _claude_ask_json),
-    "openai":   (_make_openai_text("OPENAI_API_KEY", None),
-                 _make_openai_json("OPENAI_API_KEY", None)),
-    "xai":      (_make_openai_text("XAI_API_KEY", "https://api.x.ai/v1"),
-                 _make_openai_json("XAI_API_KEY", "https://api.x.ai/v1")),
+    "openai":   (_make_responses_text("OPENAI_API_KEY", None),
+                 _make_responses_json("OPENAI_API_KEY", None)),
+    "xai":      (_make_responses_text("XAI_API_KEY", "https://api.x.ai/v1"),
+                 _make_responses_json("XAI_API_KEY", "https://api.x.ai/v1")),
+    "kimi":     (_make_openai_text("MOONSHOT_API_KEY", "https://api.moonshot.ai/v1"),
+                 _make_openai_json("MOONSHOT_API_KEY", "https://api.moonshot.ai/v1")),
     "gemini":   (_gemini_ask, _gemini_ask_json),
     "deepseek": (_deepseek_ask, _deepseek_ask_json),
     "ollama":   (_ollama_llm_ask, _ollama_llm_ask_json),
@@ -228,7 +453,7 @@ def ask(model: str, prompt: str, system: Optional[str] = None) -> str:
     """Send *prompt* to *model* and return the plain-text response.
 
     Args:
-        model:  A key from MODELS, e.g. ``"claude/sonnet-4.6"``.
+        model:  A key from MODELS, e.g. ``"claude/sonnet-5"``.
         prompt: The user message to send.
         system: Optional system prompt / persona instruction.
 
@@ -237,7 +462,9 @@ def ask(model: str, prompt: str, system: Optional[str] = None) -> str:
 
     Raises:
         ValueError: If *model* is not in MODELS.
-        KeyError:   If the required API key env var is not set.
+        KeyError:   If the required API key env var is not set
+                    (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY,
+                    DEEPSEEK_API_KEY, XAI_API_KEY, or MOONSHOT_API_KEY).
     """
     provider, model_id = _resolve(model)
     handlers = _PROVIDERS.get(provider)
@@ -250,7 +477,7 @@ def ask_json(model: str, prompt: str, schema: dict, system: Optional[str] = None
     """Send *prompt* to *model* and return the response as a parsed dict.
 
     Args:
-        model:  A key from MODELS, e.g. ``"openai/gpt-5.4"``.
+        model:  A key from MODELS, e.g. ``"openai/gpt-5.6-terra"``.
         prompt: The user message to send.
         schema: A JSON Schema dict describing the expected response shape.
         system: Optional system prompt / persona instruction.
@@ -260,7 +487,9 @@ def ask_json(model: str, prompt: str, schema: dict, system: Optional[str] = None
 
     Raises:
         ValueError:   If *model* is not in MODELS.
-        KeyError:     If the required API key env var is not set.
+        KeyError:     If the required API key env var is not set
+                      (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY,
+                      DEEPSEEK_API_KEY, XAI_API_KEY, or MOONSHOT_API_KEY).
         RuntimeError: If DeepSeek fails to return valid JSON after retries.
     """
     provider, model_id = _resolve(model)
@@ -281,7 +510,7 @@ class AIGateway:
     Usage::
 
         gw = AIGateway(
-            model="claude/sonnet-4.6",
+            model="claude/sonnet-5",
             system="You are a concise assistant.",
         )
         text = gw.ask("What is 2 + 2?")

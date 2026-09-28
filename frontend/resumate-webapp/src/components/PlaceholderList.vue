@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { useSessionStore, sanitizeKey } from '../stores/session'
+import { showFlash } from '../utils/flash'
+import { RESERVED_SENSITIVE_KEYS } from '../utils/reservedKeys'
 
 const session = useSessionStore()
 
@@ -134,7 +136,8 @@ async function commitRename() {
   if (!clean || editError.value) return
   if (clean === editingKey.value) { cancelRename(); return }
   try {
-    await session.renamePlaceholder(editingKey.value, clean)
+    const updated = await session.renamePlaceholder(editingKey.value, clean)
+    if (updated?.reserved_note) showFlash(updated.reserved_note, 'info')
   } catch (e: unknown) {
     editError.value = e instanceof Error ? e.message : String(e)
     return
@@ -200,6 +203,11 @@ function downloadPlaceholders() {
   }
   if (Object.keys(fields).length) downloadJson(fields, 'fields.json')
   if (Object.keys(sensitiveFields).length) downloadJson(sensitiveFields, 'sensitive_fields.json')
+}
+
+async function onToggleType(key: string) {
+  const updated = await session.togglePlaceholderType(key)
+  if (updated?.reserved_note) showFlash(updated.reserved_note, 'info')
 }
 </script>
 
@@ -272,8 +280,10 @@ function downloadPlaceholders() {
         <button
           class="self-center w-4 h-4 rounded-full flex-shrink-0 flex items-center justify-center transition-colors"
           :class="ph.type === 'tailor' ? 'bg-blue-500/30 hover:bg-amber-500/30' : 'bg-amber-500/30 hover:bg-blue-500/30'"
-          :title="`Switch to ${ph.type === 'tailor' ? 'sensitive' : 'tailor'}`"
-          @click="session.togglePlaceholderType(ph.key)"
+          :title="RESERVED_SENSITIVE_KEYS.has(ph.key)
+            ? 'Reserved key — must stay sensitive'
+            : `Switch to ${ph.type === 'tailor' ? 'sensitive' : 'tailor'}`"
+          @click="onToggleType(ph.key)"
         >
           <span
             class="w-2 h-2 rounded-full"
@@ -325,9 +335,15 @@ function downloadPlaceholders() {
           <!-- selected text preview (value of the highlight; still selectable) -->
           <p class="text-[11px] text-gray-500 truncate mt-0.5 cursor-text">{{ ph.selected_text }}</p>
 
-          <!-- editable value for sensitive -->
+          <!-- editable value for sensitive (except reserved auto-injected keys) -->
+          <p
+            v-if="ph.type === 'sensitive' && RESERVED_SENSITIVE_KEYS.has(ph.key)"
+            class="mt-1 text-[10px] text-teal-600/80 leading-snug"
+          >
+            Auto-filled with today's date (your local timezone) when you generate output.
+          </p>
           <input
-            v-if="ph.type === 'sensitive'"
+            v-else-if="ph.type === 'sensitive'"
             :value="ph.value ?? ph.selected_text"
             placeholder="Enter real value…"
             class="mt-1 w-full text-xs bg-gray-800 border border-gray-700 rounded px-2 py-1 text-amber-300 placeholder-gray-600 focus:outline-none focus:ring-1 focus:ring-amber-500"

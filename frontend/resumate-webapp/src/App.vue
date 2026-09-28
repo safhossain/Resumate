@@ -7,6 +7,7 @@ import JobPostingPanel from './components/JobPostingPanel.vue'
 import CoverLetterPanel from './components/CoverLetterPanel.vue'
 import DocumentViewer from './components/DocumentViewer.vue'
 import OutputPanel from './components/OutputPanel.vue'
+import FlashToast from './components/FlashToast.vue'
 import { useSessionStore } from './stores/session'
 import { usePipelineStore } from './stores/pipeline'
 
@@ -14,8 +15,8 @@ const session = useSessionStore()
 const pipeline = usePipelineStore()
 
 onMounted(() => {
-  pipeline.loadModels()
-  session.loadSessions()
+  // Waits for the API health check, then loads models + saved sessions.
+  session.bootstrap()
 })
 </script>
 
@@ -38,5 +39,6 @@ onMounted(() => {
         <OutputPanel v-if="pipeline.latestOutput" />
       </main>
     </div>
+    <FlashToast />
   </div>
 </template>

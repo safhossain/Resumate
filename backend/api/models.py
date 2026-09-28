@@ -58,6 +58,7 @@ class PlaceholderResponse(BaseModel):
     end_offset: int
     value: Optional[str] = None
     warning: Optional[str] = None  # non-blocking advisory (e.g. brace imbalance in .tex)
+    reserved_note: Optional[str] = None  # reserved key auto-converted to sensitive
 
 
 class GenerateTemplateRequest(BaseModel):
@@ -78,6 +79,7 @@ class TailorRequest(BaseModel):
     moddeg: str = "low"
     faux: bool = False
     pages: Optional[int] = None
+    timezone: Optional[str] = None  # IANA tz for reserved keys (e.g. date_0)
 
 
 class PageInfoResponse(BaseModel):
@@ -146,6 +148,7 @@ class TailorResponse(BaseModel):
 class RetryRequest(BaseModel):
     session_id: str
     output_id: str
+    timezone: Optional[str] = None  # IANA tz for reserved keys (e.g. date_0)
 
 
 class SessionSummary(BaseModel):
@@ -190,6 +193,7 @@ class CoverLetterGenerateRequest(BaseModel):
     session_id: str
     output_id: str  # the resume output the letter is based on
     pages: Optional[int] = None  # CL page constraint (docx/tex uploads only)
+    timezone: Optional[str] = None  # IANA tz for reserved keys (e.g. date_0)
 
 
 class TableActionLogEntry(BaseModel):
@@ -239,6 +243,14 @@ class SessionSaveRequest(BaseModel):
     name: Optional[str] = None
 
 
+class ModelInfo(BaseModel):
+    key: str
+    # Relative token-pricing tier: "high" | "medium" | "light". Sourced from
+    # the `tier` field of each MODELS entry in AI_API/api_scripts/api_gateway.py
+    # (single source of truth) — the frontend only displays it.
+    tier: str
+
+
 class ModelsResponse(BaseModel):
-    models: list[str]
+    models: list[ModelInfo]
     default_model: str

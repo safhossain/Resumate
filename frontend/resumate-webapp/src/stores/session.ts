@@ -22,6 +22,7 @@ import {
   deleteAllSessions as apiDeleteAllSessions,
   uploadCoverLetter as apiUploadCl,
   removeCoverLetter as apiRemoveCl,
+  waitForApi,
 } from '../api/client'
 
 export function sanitizeKey(raw: string): string {
@@ -63,6 +64,10 @@ export const useSessionStore = defineStore('session', () => {
   const hiddenHazardCount = ref(0)
   const isUploading = ref(false)
   const savedSessions = ref<SessionSummary[]>([])
+  /** True while waiting for the API and/or fetching the saved-sessions list. */
+  const isLoadingSessions = ref(false)
+  /** Set when the saved-sessions list could not be loaded (API down). */
+  const sessionsError = ref<string | null>(null)
 
   /* ── cover-letter sub-document ─────────────────────────────────── */
   const coverLetter = ref<CoverLetterInfo | null>(null)
@@ -265,6 +270,7 @@ export const useSessionStore = defineStore('session', () => {
     const rebuilt = rebuildPreservingOrder(renamedMap, orderedKeys)
     if (doc === 'cover_letter') _setClPlaceholders(rebuilt)
     else placeholders.value = rebuilt
+    return updated
   }
 
   async function togglePlaceholderType(key: string) {
@@ -280,6 +286,7 @@ export const useSessionStore = defineStore('session', () => {
     } else {
       placeholders.value = { ...placeholders.value, [key]: updated }
     }
+    return updated
   }
 
   function updatePlaceholderValue(key: string, value: string) {
@@ -323,7 +330,39 @@ export const useSessionStore = defineStore('session', () => {
   }
 
   async function loadSessions() {
-    savedSessions.value = await apiListSessions()
+    isLoadingSessions.value = true
+    sessionsError.value = null
+    try {
+      savedSessions.value = await apiListSessions()
+    } catch (e: unknown) {
+      sessionsError.value = e instanceof Error ? e.message : String(e)
+    } finally {
+      isLoadingSessions.value = false
+    }
+  }
+
+  /**
+   * App-start data load. Waits for the API to answer `/health` (uvicorn can
+   * take a while to import the app on a cold start, long after Vite is up),
+   * then loads the model list and the saved sessions together. Without the
+   * wait, the first requests fail against the not-yet-bound proxy target and
+   * the UI stays empty until a manual reload.
+   */
+  async function bootstrap() {
+    isLoadingSessions.value = true
+    sessionsError.value = null
+    try {
+      const ready = await waitForApi()
+      if (!ready) {
+        sessionsError.value = 'API not reachable'
+        return
+      }
+      // lazy import avoids the session ⇄ pipeline circular dependency
+      const { usePipelineStore } = await import('./pipeline')
+      await Promise.all([usePipelineStore().loadModels(), loadSessions()])
+    } finally {
+      isLoadingSessions.value = false
+    }
   }
 
   async function loadSession(id: string) {
@@ -379,6 +418,8 @@ export const useSessionStore = defineStore('session', () => {
     hiddenHazardCount,
     isUploading,
     savedSessions,
+    isLoadingSessions,
+    sessionsError,
     hasSession,
     placeholderList,
     tailorPlaceholders,
@@ -415,6 +456,7 @@ export const useSessionStore = defineStore('session', () => {
     requestScrollToPlaceholder,
     scrollToHighlight,
     requestScrollToHighlight,
+    bootstrap,
     loadSessions,
     loadSession,
     removeSession,

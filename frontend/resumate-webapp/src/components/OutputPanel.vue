@@ -47,6 +47,19 @@ function startDrag(e: MouseEvent) {
 
 onUnmounted(onDragEnd)
 
+/** Short badge label derived from the full render_error (full text stays in title + Output body). */
+const renderErrorBadge = computed(() => {
+  const err = pipeline.latestOutput?.render_error
+  if (!err) return ''
+  const lower = err.toLowerCase()
+  if (lower.includes('unbalanced brace')) return 'Render failed — unbalanced braces'
+  if (lower.includes('pdflatex')) return 'Render failed — pdflatex'
+  if (lower.includes('pdf was not produced') || lower.includes('expected pdf')) {
+    return 'Render failed — no PDF'
+  }
+  return 'Render failed'
+})
+
 /** Stages collapsed by default beyond the most recent one. */
 const collapsed = ref<Record<number, boolean>>({})
 
@@ -245,13 +258,13 @@ const retryBlocked = computed(() => pipeline.isRetrying || pipeline.isGenerating
           </button>
         </div>
 
-        <!-- render error badge -->
+        <!-- render error badge — short label; full cause is in title + Output preview -->
         <span
           v-if="pipeline.latestOutput.render_error"
-          class="text-xs px-2 py-0.5 rounded-full bg-red-900/40 text-red-400"
+          class="text-xs px-2 py-0.5 rounded-full bg-red-900/40 text-red-400 max-w-xs truncate"
           :title="pipeline.latestOutput.render_error"
         >
-          Render failed
+          {{ renderErrorBadge }}
         </span>
 
         <!-- cover-letter error badge (CL failures never break the resume pipeline) -->

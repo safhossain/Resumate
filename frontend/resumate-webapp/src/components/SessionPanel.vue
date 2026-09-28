@@ -67,6 +67,26 @@ async function openSession(id: string) {
       </span>
     </div>
 
+    <!-- saved sessions: loading / error states (API may still be starting) -->
+    <div
+      v-if="session.isLoadingSessions && !session.savedSessions.length"
+      class="mt-4 text-xs text-gray-500 animate-pulse"
+    >
+      Loading sessions…
+    </div>
+    <div
+      v-else-if="session.sessionsError && !session.savedSessions.length"
+      class="mt-4 flex items-center justify-between text-xs text-red-400/80"
+    >
+      <span>Could not load sessions.</span>
+      <button
+        class="text-gray-400 hover:text-gray-200 transition-colors"
+        @click="session.bootstrap()"
+      >
+        Retry
+      </button>
+    </div>
+
     <!-- saved sessions -->
     <div v-if="session.savedSessions.length" class="mt-4">
       <div class="flex items-center justify-between mb-1.5">

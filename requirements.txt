@@ -14,3 +14,4 @@ mammoth
 beautifulsoup4
 yake
 ollama
+tzdata

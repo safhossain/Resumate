@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from backend.parsers_and_generators.brace_utils import brace_balance
 from ..models import PlaceholderCreate, PlaceholderResize, PlaceholderResponse
 from .. import session_store
+from ..reserved_placeholders import resolve_reserved_type
 
 router = APIRouter()
 
@@ -133,7 +134,11 @@ def _tex_brace_warning(view: dict, text: str) -> str | None:
     return None
 
 
-def _ph_response(ph: dict, warning: str | None = None) -> PlaceholderResponse:
+def _ph_response(
+    ph: dict,
+    warning: str | None = None,
+    reserved_note: str | None = None,
+) -> PlaceholderResponse:
     """Build a PlaceholderResponse from a stored placeholder dict."""
     return PlaceholderResponse(
         key=ph["key"],
@@ -143,6 +148,7 @@ def _ph_response(ph: dict, warning: str | None = None) -> PlaceholderResponse:
         end_offset=ph["end_offset"],
         value=ph.get("value"),
         warning=warning,
+        reserved_note=reserved_note,
     )
 
 
@@ -198,10 +204,12 @@ async def add_placeholder(body: PlaceholderCreate):
     if key in existing_keys:
         raise HTTPException(409, f"Key '{key}' already exists")
 
+    final_type, reserved_note = resolve_reserved_type(key, body.type)
+
     ph = session_store.add_placeholder(
         session_id=body.session_id,
         key=key,
-        ptype=body.type,
+        ptype=final_type,
         selected_text=body.selected_text,
         start_offset=body.start_offset,
         end_offset=body.end_offset,
@@ -209,7 +217,7 @@ async def add_placeholder(body: PlaceholderCreate):
         doc=body.doc,
     )
 
-    return _ph_response(ph, warning=tex_warning)
+    return _ph_response(ph, warning=tex_warning, reserved_note=reserved_note)
 
 
 @router.patch("/placeholder/{session_id}/reorder")
@@ -302,20 +310,28 @@ async def rename_placeholder(session_id: str, key: str, new_key: str, doc: str =
         raise HTTPException(404, f"Placeholder '{key}' not found")
     except ValueError as exc:
         raise HTTPException(409, str(exc))
-    return _ph_response(ph)
+
+    reserved_note: str | None = None
+    final_type, note = resolve_reserved_type(clean, ph["type"])
+    if final_type != ph["type"]:
+        ph = session_store.update_placeholder_type(session_id, clean, final_type, doc=doc)
+        reserved_note = note
+
+    return _ph_response(ph, reserved_note=reserved_note)
 
 
 @router.patch("/placeholder/{session_id}/{key}/type")
 async def update_placeholder_type(session_id: str, key: str, new_type: str, doc: str = "resume"):
     if new_type not in ("tailor", "sensitive"):
         raise HTTPException(400, f"Invalid type: {new_type!r}")
+    final_type, reserved_note = resolve_reserved_type(key, new_type)
     try:
-        ph = session_store.update_placeholder_type(session_id, key, new_type, doc=doc)
+        ph = session_store.update_placeholder_type(session_id, key, final_type, doc=doc)
     except FileNotFoundError:
         raise HTTPException(404, "Session not found")
     except KeyError:
         raise HTTPException(404, f"Placeholder '{key}' not found")
-    return _ph_response(ph)
+    return _ph_response(ph, reserved_note=reserved_note)
 
 
 @router.delete("/placeholder/{session_id}/{key}")

@@ -7,10 +7,12 @@ from .AI_API.api_scripts.api_gateway import ask_json, ask, MODELS
 from .mod_deg_examples import MOD_DEG_GUIDE_SECTION
 from backend.loading_spinner import with_loading
 
-if len(MODELS) > 0:
-    DEFAULT_MODEL: str = list(MODELS)[0]    
-else:
-    raise ValueError("MODELS contains no models. Check MODELS dict.")
+# Anthropic medium model. Single source of truth for CLI + webapp defaults.
+DEFAULT_MODEL: str = "claude/sonnet-5"
+if DEFAULT_MODEL not in MODELS:
+    raise ValueError(
+        f"DEFAULT_MODEL {DEFAULT_MODEL!r} is not in MODELS. Available: {list(MODELS)}"
+    )
 
 
 def _resolve_model(model: str | None) -> str:

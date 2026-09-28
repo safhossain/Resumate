@@ -66,7 +66,9 @@ function goHome() {
         v-model="pipeline.model"
         class="bg-gray-800 border border-gray-700 rounded px-2 py-1 text-sm text-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
       >
-        <option v-for="m in pipeline.models" :key="m" :value="m">{{ m }}</option>
+        <option v-for="m in pipeline.models" :key="m.key" :value="m.key">
+          {{ m.key }} ({{ m.tier }})
+        </option>
       </select>
     </label>
 
@@ -118,7 +120,15 @@ function goHome() {
     </label>
 
     <!-- spacer -->
-    <div class="flex-1" />
+    <div class="flex-1 min-w-0" />
+
+    <p
+      v-if="pipeline.error"
+      class="text-[11px] text-red-400 max-w-md truncate mr-2"
+      :title="pipeline.error"
+    >
+      {{ pipeline.error }}
+    </p>
 
     <!-- tailor button -->
     <button

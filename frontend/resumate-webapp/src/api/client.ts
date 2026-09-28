@@ -58,6 +58,7 @@ export interface PlaceholderResponse {
   end_offset: number
   value: string | null
   warning: string | null
+  reserved_note: string | null
 }
 
 export interface TailorRequest {
@@ -68,6 +69,7 @@ export interface TailorRequest {
   moddeg: string
   faux: boolean
   pages?: number | null
+  timezone?: string
 }
 
 export interface PageInfo {
@@ -197,12 +199,43 @@ export interface SessionDetail {
   cover_letter: CoverLetterInfo | null
 }
 
+/** Relative token-pricing tier, defined per model in the backend MODELS dict. */
+export type ModelTier = 'high' | 'medium' | 'light'
+
+export interface ModelInfo {
+  key: string
+  tier: ModelTier
+}
+
 export interface ModelsResponse {
-  models: string[]
+  models: ModelInfo[]
   default_model: string
 }
 
 /* ── API calls ──────────────────────────────────────────────────── */
+
+/**
+ * Poll `/health` until the backend answers (or *timeoutMs* elapses).
+ *
+ * In dev the Vite proxy is up seconds before uvicorn has finished importing
+ * the app; requests fired at mount would fail (proxy 500 / ECONNREFUSED) and
+ * never be retried. Callers await this before the initial data loads.
+ */
+export async function waitForApi(timeoutMs = 120_000): Promise<boolean> {
+  const start = Date.now()
+  let delay = 300
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const res = await fetch(`${BASE}/health`, { cache: 'no-store' })
+      if (res.ok) return true
+    } catch {
+      /* network error / proxy not ready — retry */
+    }
+    await new Promise((r) => setTimeout(r, delay))
+    delay = Math.min(delay * 1.5, 2000)
+  }
+  return false
+}
 
 export async function uploadFile(file: File): Promise<UploadResponse> {
   const fd = new FormData()
@@ -288,11 +321,19 @@ export function tailorResume(data: TailorRequest): Promise<TailorResponse> {
   })
 }
 
-export function retryTailor(sessionId: string, outputId: string): Promise<TailorResponse> {
+export function retryTailor(
+  sessionId: string,
+  outputId: string,
+  timezone?: string,
+): Promise<TailorResponse> {
   return request('/retry', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ session_id: sessionId, output_id: outputId }),
+    body: JSON.stringify({
+      session_id: sessionId,
+      output_id: outputId,
+      timezone: timezone ?? null,
+    }),
   })
 }
 
@@ -354,10 +395,16 @@ export function generateCoverLetter(
   sessionId: string,
   outputId: string,
   pages?: number | null,
+  timezone?: string,
 ): Promise<CoverLetterResponse> {
   return request('/cover-letter/generate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ session_id: sessionId, output_id: outputId, pages: pages ?? null }),
+    body: JSON.stringify({
+      session_id: sessionId,
+      output_id: outputId,
+      pages: pages ?? null,
+      timezone: timezone ?? null,
+    }),
   })
 }
