@@ -21,11 +21,13 @@ function onFileInput(e: Event) {
 }
 
 async function handleFile(file: File) {
+  await pipeline.flushAdditionalInstructions()
   pipeline.reset()
   await session.upload(file)
 }
 
 async function openSession(id: string) {
+  await pipeline.flushAdditionalInstructions()
   pipeline.reset()
   await session.loadSession(id)
 }
@@ -54,6 +56,7 @@ async function openSession(id: string) {
         </p>
         <label class="inline-block px-3 py-1.5 bg-gray-800 hover:bg-gray-700 text-sm rounded cursor-pointer transition-colors">
           Browse
+          <!-- KNOB-MIRROR formats.upload: resume file picker filter -->
           <input type="file" accept=".docx,.txt,.tex" class="hidden" @change="onFileInput" />
         </label>
       </div>

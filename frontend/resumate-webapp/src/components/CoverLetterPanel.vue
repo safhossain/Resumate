@@ -63,6 +63,7 @@ async function onRemove() {
   <div class="p-4 border-b border-gray-800">
     <p class="text-xs text-gray-500 uppercase tracking-wider mb-2">Cover Letter</p>
 
+    <!-- KNOB-MIRROR formats.upload: cover-letter file picker filter -->
     <input
       ref="fileInput"
       type="file"

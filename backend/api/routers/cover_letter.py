@@ -33,8 +33,10 @@ from backend.constants import REMOVE_SENTINEL
 from backend.llm_integration.COVER_LETTER_CALL import CL_CALL_FREEFORM, CL_CALL_TEMPLATE
 from backend.llm_integration.LLM_CALL import DEFAULT_MODEL, MODELS
 from backend.pipeline import build_context, build_run_meta, page_info_for
+from backend.sensitive_scan import scrub_acc
 
 from ..locks import active_run_kind, locked_endpoint
+from ..reserved_placeholders import RESERVED_SENSITIVE_KEYS
 from ..models import (
     ChangeLogEntry,
     CoverLetterGenerateRequest,
@@ -59,6 +61,7 @@ from .upload import _count_hidden_hazards, _process_docx, _process_lines, find_j
 router = APIRouter()
 
 # Total LLM calls per generation run: 1 initial + up to 2 automatic retries.
+# KNOB retry.cover_letter.max: automatic page-fit retries per cover-letter run (no manual retries)
 _MAX_AUTO_RETRIES = 2
 
 
@@ -87,6 +90,7 @@ async def upload_cover_letter(session_id: str = Form(...), file: UploadFile = Fi
 
     filename = file.filename or "cover_letter"
     suffix = Path(filename).suffix.lower()
+    # KNOB-MIRROR formats.upload: file types accepted for cover letters
     if suffix not in (".docx", ".txt", ".tex"):
         raise HTTPException(
             400, f"Unsupported file type: {suffix}. Accepted: .docx, .txt, .tex"
@@ -153,6 +157,7 @@ async def remove_cover_letter(session_id: str):
 # ── generation helpers ──────────────────────────────────────────────
 
 
+# KNOB cover_letter.marker: [KEY] markers that stand in for sensitive values sent to the cover-letter LLM
 def _marker_for(key: str) -> str:
     return f"[{key.upper()}]"
 
@@ -179,6 +184,7 @@ def _masked_resume_text(session_id: str, session: dict, resume_output: dict) -> 
         else:
             value = _marker_for(key)
         if fmt == "tex":
+            # KNOB-MIRROR delimiters: masked-resume token regexes (tex here, {{ }} on the next branch)
             pattern = r"\(\(\(\s*" + re.escape(key) + r"\s*\)\)\)"
         else:
             pattern = r"\{\{\s*" + re.escape(key) + r"\s*\}\}"
@@ -236,6 +242,15 @@ async def generate_cover_letter(req: CoverLetterGenerateRequest):
     masked_resume = _masked_resume_text(req.session_id, session, resume_output)
 
     cl = session.get("cover_letter")
+
+    # Backstop: redact the resume's and the cover letter's sensitive values
+    # from the ACC before either generation mode sends it to the LLM.
+    _, resume_sensitive = _split_placeholder_dicts(session["placeholders"], timezone=req.timezone)
+    scan_values = list(resume_sensitive.items())
+    if cl and cl.get("placeholders"):
+        _, cl_sensitive = _split_placeholder_dicts(cl["placeholders"], timezone=req.timezone)
+        scan_values += list(cl_sensitive.items())
+    acc = scrub_acc(acc, scan_values, where=req.session_id, skip=RESERVED_SENSITIVE_KEYS)
     if cl and cl.get("uploaded"):
         return _generate_template_mode(
             req, session, cl, model=model, faux=faux,
@@ -315,6 +330,8 @@ def _generate_template_mode(
             resp = CL_CALL_TEMPLATE(
                 payload, model=model, page_hint=pages,
                 table_state=pre_state, retry_info=retry_info,
+                additional_instructions=req.additional_instructions,
+                final_instructions=req.final_instructions,
             )
         except Exception as exc:
             # Same contract as /tailor: provider failures are a 502 with the
@@ -349,7 +366,11 @@ def _generate_template_mode(
             "Cover letter — initial generation" if attempt == 0
             else f"Cover letter — page-fit retry #{attempt}"
         )
-        changes_log.append(ChangeLogEntry(stage=stage, label=label, text=resp.get("changes_made", "")))
+        changes_log.append(ChangeLogEntry(
+            stage=stage, label=label,
+            text=resp.get("changes_made", ""),
+            summary=resp.get("changes_summary", ""),
+        ))
         stages.append({"stage": stage, "label": label, "fields": dict(mod_fields)})
 
         clean_ctx = build_context(mod_fields, sensitive_fields)
@@ -428,6 +449,7 @@ def _generate_template_mode(
         page_info=page_info_resp,
         retry_count=retry_count,
         changes_made=changes_log[-1].text if changes_log else None,
+        changes_summary=(changes_log[-1].summary or None) if changes_log else None,
         changes_log=changes_log,
         stage_diffs=_build_stage_diffs(base_fields, stages),
         table_actions=action_log,
@@ -465,7 +487,11 @@ def _generate_freeform_mode(
         "faux": faux,
     }
     try:
-        resp = CL_CALL_FREEFORM(payload, markers, model=model)
+        resp = CL_CALL_FREEFORM(
+            payload, markers, model=model,
+            additional_instructions=req.additional_instructions,
+            final_instructions=req.final_instructions,
+        )
     except Exception as exc:
         print(f"CL LLM CALL FAILED [{session_id}] model={model} mode=freeform: {exc}")
         raise HTTPException(502, f"LLM call failed: {exc}") from exc
@@ -491,6 +517,7 @@ def _generate_freeform_mode(
             stage="initial",
             label="Cover letter — generated from scratch (.txt)",
             text=resp.get("changes_made", ""),
+            summary=resp.get("changes_summary", ""),
         )
     ]
 
@@ -542,6 +569,7 @@ def _generate_freeform_mode(
         page_info=None,
         retry_count=0,
         changes_made=resp.get("changes_made") or None,
+        changes_summary=resp.get("changes_summary") or None,
         changes_log=changes_log,
         stage_diffs=[],
         table_actions=[],

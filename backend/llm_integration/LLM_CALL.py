@@ -7,8 +7,9 @@ from .AI_API.api_scripts.api_gateway import ask_json, ask, MODELS
 from .mod_deg_examples import MOD_DEG_GUIDE_SECTION
 from backend.loading_spinner import with_loading
 
-# Anthropic medium model. Single source of truth for CLI + webapp defaults.
-DEFAULT_MODEL: str = "claude/sonnet-5"
+# Anthropic flagship model. Single source of truth for CLI + webapp defaults.
+# KNOB model.default: default LLM for CLI -m, API fallbacks and the webapp dropdown
+DEFAULT_MODEL: str = "claude/opus-5"
 if DEFAULT_MODEL not in MODELS:
     raise ValueError(
         f"DEFAULT_MODEL {DEFAULT_MODEL!r} is not in MODELS. Available: {list(MODELS)}"
@@ -39,11 +40,13 @@ def build_response_schema(placeholders: dict) -> dict:
                 "additionalProperties": False,
             },
             "changes_made": {"type": "string"},
+            "changes_summary": {"type": "string"},
         },
-        "required": ["placeholders", "changes_made"],
+        "required": ["placeholders", "changes_made", "changes_summary"],
         "additionalProperties": False,
     }
 
+# KNOB prompt.resume.system: main resume-tailoring rules: keys, faux, skills balance, typography, failure guards
 SYSTEM_PROMPT = f'''
 GOAL
     You are a resume tailoring engine. Your sole task is to rewrite the values of a fixed set of
@@ -62,6 +65,11 @@ OUTPUT
         2. key_name: NONE
       Include every key that was changed with a brief reason. For keys left unchanged, write NONE.
       If no placeholder was changed at all, write a single line: "No changes were made: <reason>".
+    - "changes_summary": a higher-level summary of the SORT of changes you made, at most 2-3
+      sentences of plain prose (no list, no key names). Describe the overall strategy: which
+      sections or themes you emphasised, which posting keywords you worked in, what you trimmed
+      or de-emphasised, and how aggressive the rewrite was. This complements changes_made, it
+      does not repeat it.
 
 ------------------------------------------------------------
 MODIFICATION DEGREE (mod_deg)
@@ -121,12 +129,12 @@ RULES
     - This applies even at faux=false — you are always allowed (and expected) to remove existing
       entries when enough new, more-relevant ones are introduced.
 
-    TYPOGRAPHY (all placeholder values and changes_made)
+    TYPOGRAPHY (all placeholder values, changes_made and changes_summary)
     - Do not use em dashes (U+2014), en dashes (U+2013), figure dashes, horizontal bars (U+2015),
       or any other long or fancy Unicode hyphen/dash characters. Use a normal ASCII hyphen-minus (-),
       commas, semicolons, or parentheses to separate clauses instead.
     - Do not include emojis, emoticons, or kaomoji-style text faces in any placeholder value or in
-      changes_made.
+      changes_made / changes_summary.
 
     FAILURE GUARDS
     - If a placeholder value was already well-matched to the job posting, keep it or make only
@@ -135,6 +143,7 @@ RULES
     - Do not truncate values. Every placeholder must have a non-empty string value in the output.
 '''
 
+# KNOB prompt.resume.page: first-call PAGE TARGET + REMOVE_BULLETPOINT text, and the baseline char-budget block below it
 _PAGE_HINT_SECTION = """
 ------------------------------------------------------------
 PAGE TARGET
@@ -171,6 +180,7 @@ BASELINE RENDER METRICS  (from rendering the ORIGINAL placeholders)
 # Shared sections used across all retry prompts
 # ---------------------------------------------------------------------------
 
+# KNOB-MIRROR mbp.skip_keys: retry prompt tells the LLM not to edit _role / _url keys
 _DO_NOT_MODIFY_SECTION = """
     DO NOT MODIFY — even if they appear as MBP targets:
     - Role names / job titles (e.g. keys containing "_role")
@@ -316,6 +326,7 @@ _NO_LATEX_CMDS_NOTE = """
       in placeholder values. Return plain text content only.
 """
 
+# KNOB prompt.resume.retry: page-fit retry prompts (first retry here, second retry just below)
 _RETRY_PAGE_SECTION = """
 ------------------------------------------------------------
 PAGE CONSTRAINT RETRY{title_suffix}  (mod_deg={mod_deg}, faux={faux})
@@ -421,6 +432,70 @@ _SECOND_RETRY_SLOTS = {
 # Public call interface
 # ---------------------------------------------------------------------------
 
+# KNOB prompt.user_instructions: wording of the ADDITIONAL / FINAL INSTRUCTIONS blocks appended to user prompts
+def _instruction_block(title: str, intro: str, text: str) -> str:
+    """One labeled user-instruction section appended to a user prompt."""
+    return (
+        "\n------------------------------------------------------------\n"
+        + title + "\n"
+        + "------------------------------------------------------------\n"
+        + intro
+        + "\n\n"
+        + text
+        + "\n"
+    )
+
+
+def append_additional_instructions(prompt: str, instructions: str | None) -> str:
+    """Append the session-level ADDITIONAL INSTRUCTIONS block to a user prompt.
+
+    Empty or whitespace-only *instructions* leave *prompt* unchanged. The block
+    tells the model to follow the text when writing content, without changing
+    the required JSON shape.
+    """
+    text = (instructions or "").strip()
+    if not text:
+        return prompt
+    return prompt + _instruction_block(
+        "ADDITIONAL INSTRUCTIONS",
+        "The user wrote these standing instructions for this session. Follow them\n"
+        "on top of the job posting and ACC when writing the content. They do\n"
+        "not change the required output format: return the same keys and\n"
+        "valid JSON described above.",
+        text,
+    )
+
+
+def append_final_instructions(prompt: str, instructions: str | None) -> str:
+    """Append the run-level FINAL INSTRUCTIONS block to a user prompt.
+
+    This is always the last thing in the prompt. It is meant for one-off,
+    per-run directions typed just before the call (not saved with the
+    session). Empty text leaves *prompt* unchanged.
+    """
+    text = (instructions or "").strip()
+    if not text:
+        return prompt
+    return prompt + _instruction_block(
+        "FINAL INSTRUCTIONS (this run only)",
+        "The user typed these just before this run. They are the last word: if\n"
+        "they conflict with anything above (including ADDITIONAL INSTRUCTIONS),\n"
+        "follow these. They do not change the required output format: return\n"
+        "the same keys and valid JSON described above.",
+        text,
+    )
+
+
+def append_user_instructions(
+    prompt: str,
+    additional_instructions: str | None = None,
+    final_instructions: str | None = None,
+) -> str:
+    """Append both user-instruction blocks, ADDITIONAL first, FINAL last."""
+    prompt = append_additional_instructions(prompt, additional_instructions)
+    return append_final_instructions(prompt, final_instructions)
+
+
 def _format_baseline_metrics(original_fields: dict | None) -> str:
     """Build the baseline char-budget block from original placeholder values."""
     if not original_fields:
@@ -444,6 +519,8 @@ def CALL(
     page_hint: int | None = None,
     baseline_fields: dict | None = None,
     file_format: str | None = None,
+    additional_instructions: str | None = None,
+    final_instructions: str | None = None,
 ) -> LLM_O:
     """Call the LLM with forced JSON output. Returns a parsed LLM_O dict.
 
@@ -452,6 +529,9 @@ def CALL(
     baseline_fields: if set, appends per-placeholder char budgets from the
     pre-render to help the LLM stay within page bounds on the first try.
     file_format: if "tex", appends LaTeX-specific rules to prevent brace corruption.
+    additional_instructions: optional session-level user text appended to the
+    user prompt. final_instructions: optional run-level text appended after it,
+    always last. Empty text is omitted for either.
     """
     selected = _resolve_model(model)
     schema = build_response_schema(payload["placeholders"])
@@ -462,7 +542,12 @@ def CALL(
         system = system + _PAGE_HINT_SECTION.format(pages=page_hint)
     if baseline_fields is not None:
         system = system + _format_baseline_metrics(baseline_fields)
-    return ask_json(selected, str(payload), schema, system=system)
+    return ask_json(
+        selected,
+        append_user_instructions(str(payload), additional_instructions, final_instructions),
+        schema,
+        system=system,
+    )
 
 def _call_retry(
     payload: LLM_I,
@@ -475,6 +560,8 @@ def _call_retry(
     last_page_fill_pct: float,
     mbp_analysis,
     model: str | None,
+    additional_instructions: str | None = None,
+    final_instructions: str | None = None,
 ) -> LLM_O:
     """Shared body for the page-constraint retry calls (DOCX + LaTeX).
 
@@ -495,7 +582,12 @@ def _call_retry(
         mbp_block=mbp_block,
         **slots,
     )
-    return ask_json(selected, str(payload), schema, system=system)
+    return ask_json(
+        selected,
+        append_user_instructions(str(payload), additional_instructions, final_instructions),
+        schema,
+        system=system,
+    )
 
 
 @with_loading("Calling LLM Retry 1")
@@ -506,6 +598,8 @@ def CALL_RETRY(
     last_page_fill_pct: float,
     mbp_analysis=None,
     model: str | None = None,
+    additional_instructions: str | None = None,
+    final_instructions: str | None = None,
 ) -> LLM_O:
     """DOCX first retry — issued when the rendered output exceeded the page target.
 
@@ -516,6 +610,8 @@ def CALL_RETRY(
         payload, section=_RETRY_PAGE_SECTION, slots=_FIRST_RETRY_SLOTS[False],
         is_tex=False, actual_pages=actual_pages, target_pages=target_pages,
         last_page_fill_pct=last_page_fill_pct, mbp_analysis=mbp_analysis, model=model,
+        additional_instructions=additional_instructions,
+        final_instructions=final_instructions,
     )
 
 
@@ -527,6 +623,8 @@ def CALL_RETRY2(
     last_page_fill_pct: float,
     mbp_analysis=None,
     model: str | None = None,
+    additional_instructions: str | None = None,
+    final_instructions: str | None = None,
 ) -> LLM_O:
     """DOCX second retry (user-prompted) — MBP rephrasing for 1-line savings
     before falling back to content removal.
@@ -538,6 +636,8 @@ def CALL_RETRY2(
         payload, section=_SECOND_RETRY_SECTION, slots=_SECOND_RETRY_SLOTS[False],
         is_tex=False, actual_pages=actual_pages, target_pages=target_pages,
         last_page_fill_pct=last_page_fill_pct, mbp_analysis=mbp_analysis, model=model,
+        additional_instructions=additional_instructions,
+        final_instructions=final_instructions,
     )
 
 
@@ -549,12 +649,16 @@ def CALL_RETRY_TEX(
     last_page_fill_pct: float,
     mbp_analysis=None,
     model: str | None = None,
+    additional_instructions: str | None = None,
+    final_instructions: str | None = None,
 ) -> LLM_O:
     """LaTeX first retry — content reduction only."""
     return _call_retry(
         payload, section=_RETRY_PAGE_SECTION, slots=_FIRST_RETRY_SLOTS[True],
         is_tex=True, actual_pages=actual_pages, target_pages=target_pages,
         last_page_fill_pct=last_page_fill_pct, mbp_analysis=mbp_analysis, model=model,
+        additional_instructions=additional_instructions,
+        final_instructions=final_instructions,
     )
 
 
@@ -566,12 +670,16 @@ def CALL_RETRY2_TEX(
     last_page_fill_pct: float,
     mbp_analysis=None,
     model: str | None = None,
+    additional_instructions: str | None = None,
+    final_instructions: str | None = None,
 ) -> LLM_O:
     """LaTeX second retry — MBP targeted rephrasing."""
     return _call_retry(
         payload, section=_SECOND_RETRY_SECTION, slots=_SECOND_RETRY_SLOTS[True],
         is_tex=True, actual_pages=actual_pages, target_pages=target_pages,
         last_page_fill_pct=last_page_fill_pct, mbp_analysis=mbp_analysis, model=model,
+        additional_instructions=additional_instructions,
+        final_instructions=final_instructions,
     )
 
 
@@ -579,6 +687,7 @@ def CALL_RETRY2_TEX(
 # LaTeX-specific addendum (prepended to the system prompt for .tex outputs)
 # ---------------------------------------------------------------------------
 
+# KNOB prompt.resume.tex: extra LaTeX rules appended to the system prompt for .tex resumes
 _TEX_ADDENDUM = """
 ------------------------------------------------------------
 LaTeX SOURCE FILE  (this resume is in .tex format)
@@ -609,7 +718,16 @@ LaTeX SOURCE FILE  (this resume is in .tex format)
 # Debug / raw
 # ---------------------------------------------------------------------------
 @with_loading("Calling LLM RAW")
-def CALL_RAW(payload: LLM_I, model: str | None = None) -> str:
+def CALL_RAW(
+    payload: LLM_I,
+    model: str | None = None,
+    additional_instructions: str | None = None,
+    final_instructions: str | None = None,
+) -> str:
     #Call the LLM in plain-text mode.  Returns the raw response string (debug)
     selected = _resolve_model(model)
-    return ask(selected, str(payload), system=SYSTEM_PROMPT)
+    return ask(
+        selected,
+        append_user_instructions(str(payload), additional_instructions, final_instructions),
+        system=SYSTEM_PROMPT,
+    )

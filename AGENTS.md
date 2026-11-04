@@ -1,0 +1,183 @@
+# AGENTS.md
+
+Guide for AI coding agents (Claude Code, Cursor, Codex, ...) working on
+Resumate. Read this first; it points to everything else.
+
+## What this is
+
+Resumate tailors a resume (and optionally a cover letter) to a job posting
+with an LLM **while keeping the user's own template**. The user marks spans of
+their `.docx`, `.tex` or `.txt` file as placeholders. The LLM rewrites only
+**tailor** placeholders. **Sensitive** placeholders (name, contact details) are
+never sent to the LLM; they are filled in locally at render time.
+
+There are two front ends over one shared Python core:
+- **CLI**: `backend/main.py`, driven by `backend/fields.json` +
+  `backend/sensitive_fields.json` and master templates in `backend/templates/`.
+- **Webapp**: FastAPI (`backend/api/`, port 8000) + Vue 3 / Pinia / Tailwind
+  (`frontend/resumate-webapp/`, port 5173). Users highlight text to create
+  placeholders; sessions are saved under `backend/sessions/`.
+
+## Changing a setting? Look it up, don't search
+
+Common settings ("knobs") are tagged in code and indexed. Before grepping:
+
+```bash
+python scripts/knobs.py <word>        # e.g. model, pages, timeout, color, retry
+python scripts/knobs.py <knob.id>     # exact location, current value, every copy to keep in sync
+```
+
+Example: `python scripts/knobs.py model.default` prints the one line to edit
+in `backend/llm_integration/LLM_CALL.py` plus the README and rule files that
+quote the value.
+
+- `docs/KNOBS.md`: every knob, what it controls, its mirrors, what to verify.
+- `docs/RECIPES.md`: multi-file changes (add a model or provider, add a
+  request field end to end, add an LLM output field, add a reserved key, add
+  a CLI flag, endpoint or document format).
+- After changing or adding a knob: `python scripts/knobs.py --check`. It fails
+  when code tags, `docs/KNOBS.md` and file paths in these docs drift apart.
+
+The script uses only the standard library, so it runs even when the project
+venv is missing.
+
+## Repo map
+
+```
+backend/
+  main.py                  CLI entry point (argparse, page-limit retry loop)
+  pipeline.py              shared CLI + webapp helpers (context, page info, retry picker)
+  constants.py             REMOVE_SENTINEL, TEMPLATE_MAP
+  llm_integration/
+    LLM_CALL.py            resume prompts, schema, CALL / CALL_RETRY*; DEFAULT_MODEL
+    COVER_LETTER_CALL.py   cover-letter prompts + calls
+    mod_deg_examples.py    mod_deg rubric + examples (must stay brace-free)
+    AI_API/api_scripts/
+      api_gateway.py       MODELS registry, provider handlers, ask / ask_json
+      contracts.py         LLM_I / LLM_O / MOD_DEG
+  parsers_and_generators/  per-format handlers (docx, tex, txt), escaping,
+                           Jinja render, pdflatex, page counting, MBP analysis
+  api/
+    main.py                FastAPI app, CORS, /api/health, static sessions
+    models.py              Pydantic request/response models
+    session_store.py       all session.json reads/writes
+    routers/               upload, placeholders, tailor (+ /retry, /models),
+                           sessions, output, cover_letter
+    table_actions.py       docx table add/delete/edit for cover letters
+    reserved_placeholders.py, locks.py, preview.py, docx_structure.py
+frontend/resumate-webapp/src/
+  api/client.ts            typed fetch client, waitForApi()
+  stores/session.ts        session + placeholders + active document
+  stores/pipeline.ts       model/settings, tailor/retry/cover-letter runs
+  components/              TopBar, SessionPanel, CoverLetterPanel, PlaceholderList,
+                           JobPostingPanel, DocumentViewer, OutputPanel, FlashToast
+docs/                      KNOBS.md, RECIPES.md (this system)
+scripts/knobs.py           knob lookup + drift check
+prototyping/               experiments only; product code lives in backend/
+```
+
+## Running and verifying
+
+Prerequisites: Python 3.11+, Node 18+, LibreOffice on PATH (docx page
+counts), pdflatex (tex to PDF). API keys go in
+`backend/llm_integration/AI_API/.env`.
+
+```bash
+pip install -r requirements.txt     # inside the project venv
+npm install && npm install --prefix frontend/resumate-webapp
+npm run dev                         # API :8000 + UI :5173 together
+python -m backend.main -h           # CLI help; `examples` prints usage examples
+```
+
+- `npm run dev` runs whichever `uvicorn` is on PATH, so **activate the project
+  venv first**. The Microsoft Store `python` on PATH has none of the
+  dependencies.
+- There is **no automated test suite**. Checks that need no venv or API key:
+  - `python -m py_compile <files>` for Python.
+  - `npx vue-tsc -b` inside `frontend/resumate-webapp` for the frontend.
+  - `python scripts/knobs.py --check` for knob and doc drift.
+- Checks that need the venv (and keys for LLM calls):
+  - `python -m backend.main ... -o stream` prints the raw LLM reply without
+    writing files.
+  - `python -m backend.main -n -f tex` renders without calling the LLM.
+  - `python -m backend.test_all_models --models <key> --formats tex` runs the
+    real pipeline per model.
+  - `python -m backend.page_metrics --render tex` dumps layout metrics.
+
+## Invariants (don't break these)
+
+- **Sensitive data never reaches an LLM.** Sensitive placeholders are swapped
+  for tokens in the generated template; `_verify_no_sensitive_leak` in
+  `backend/api/routers/tailor.py` aborts if their text survives. Cover letters
+  see sensitive values only as `[KEY]` markers. The ACC is free text, so
+  `scrub_acc` (`backend/sensitive_scan.py`) redacts any sensitive value in it
+  to the same `[KEY]` markers before every LLM call that carries it.
+- **Offset contract.** Every format renders one
+  `<div data-element-id data-offset class="resume-element">` per element.
+  Placeholder offsets index into `raw_text`. Read the contract in
+  `.cursor/rules/webapp-architecture.mdc` before touching upload processing,
+  highlighting or template generation.
+- **Template delimiters.** `.tex.j2` uses `((( )))`, `{%% %%}`, `{## ##}`;
+  docx and txt use `{{ }}`. Six files must agree (knob `delimiters`).
+- **UTF-8 everywhere.** Open JSON and text with `encoding="utf-8"` (the Windows
+  default cp1252 breaks on curly quotes). Binary formats stay binary.
+- **Lazy provider SDKs.** `anthropic`, `openai` and `google.genai` are imported
+  inside handler functions only; module-level imports triple cold start.
+- **Prompt string rules.** `SYSTEM_PROMPT` is an f-string and retry sections
+  use `.format()`, so literal braces must be doubled. `mod_deg_examples.py` must
+  contain no braces at all. Prompts forbid em/en dashes and emojis in output.
+- **Strict JSON schemas.** Output schemas list every property in `required`
+  with `additionalProperties: false`. Adding a field means updating schema,
+  prompt and contract together (`docs/RECIPES.md`).
+- **Errors.** LLM/provider failures become HTTP 502 `LLM call failed: ...`.
+  A tex render failure after a successful LLM call is a partial success with
+  `render_error` set, not an exception.
+- **Sessions.** Persist only through `backend/api/session_store.py`.
+  Placeholder dict order is meaningful (it is the list order in the UI). New
+  session fields need defaults so old sessions still load.
+- **Run locks.** Resume tailoring and cover-letter generation for one session
+  are mutually exclusive (`@locked_endpoint`, 409 on conflict).
+
+## Traps
+
+- `backend/llm_integration/AI_API/api_scripts/claude.py`, `openai_models.py`,
+  `gemini.py`, `deepseek.py`, `xai.py` are old standalone scripts with their
+  own `MODELS` dicts. Nothing imports them. The real registry is `MODELS` in
+  `api_gateway.py`.
+- `CALL_RETRY_TEX` / `CALL_RETRY2_TEX` still exist as thin wrappers over
+  `_call_retry`; `backend/pipeline.py` picks the right one per format.
+- The API routes are `async def` but do blocking work (LLM calls, pdflatex,
+  LibreOffice), so one long tailor run stalls every other request.
+- Gitignored personal data: `backend/sessions/`, `backend/outputs/`,
+  `backend/templates/`, `backend/resources/`, `backend/fields*.json`,
+  `backend/sensitive_fields.json`, `.env`. The untracked `me/` folder also
+  holds a real resume. Never commit these or paste their contents anywhere.
+- Opening a saved session does not restore its previous outputs in the UI;
+  they exist on disk only (open to-do).
+- Known open issue: a tex placeholder whose selection includes a structural
+  `}` can render or fail depending on whether the model keeps the brace. By
+  decision the user re-selects; don't add auto-repair unasked.
+
+## Deeper docs
+
+`.cursor/rules/*.mdc` hold detailed design notes (Cursor loads them
+automatically; other agents should open them when working in the area):
+
+| File | Read when touching |
+|---|---|
+| `.cursor/rules/project-goal.mdc` | anything; product goals and design decisions |
+| `.cursor/rules/current-context.mdc` | anything; what's done, known issues, to-dos, CLI flags |
+| `.cursor/rules/webapp-architecture.mdc` | API, sessions, cover letters, offset contract |
+| `.cursor/rules/webapp-gui-interactions.mdc` | highlight/resize/rename UX, panels |
+| `.cursor/rules/webapp-diffs.mdc` | per-stage diffs in the Output panel |
+| `.cursor/rules/page-limit-pagination.mdc` | `--pages`, retries, REMOVE_BULLETPOINT |
+| `.cursor/rules/mbp-detection.mdc` | visual-line / MBP layout analysis |
+| `.cursor/rules/latex-jinja2-delimiters.mdc` | tex templates, delimiters, brace balance |
+| `.cursor/rules/backend-python-encoding.mdc` | file I/O |
+| `.cursor/rules/placeholder-quote-adapter.mdc` | planned backtick-quote adapter |
+
+Feature plans live in `.cursor/plans/`.
+
+**Keep docs current:** when behavior changes, update the matching rule file
+and `README.md` in the same change, and keep `docs/KNOBS.md` in step with the
+`KNOB` tags.

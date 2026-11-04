@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+# KNOB test.matrix: formats the all-models runner tests by default
 ACTIVE_FORMATS = ["tex", "doc"]
 
 from backend.llm_integration.LLM_CALL import MODELS

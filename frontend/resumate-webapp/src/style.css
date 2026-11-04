@@ -33,6 +33,7 @@
 }
 
 /* ── placeholder inline highlights ──────────────────────────────── */
+/* KNOB ui.highlight.colors: tailor (blue) / sensitive (gold) / hazard (red) / flash colors */
 .placeholder-tailor-inline {
   background-color: rgba(59, 130, 246, 0.2);
   border-bottom: 2px solid rgb(59, 130, 246);

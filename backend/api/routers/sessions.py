@@ -48,6 +48,7 @@ async def get_session(session_id: str):
         outputs=data["outputs"],
         tex_pdf_url=data.get("tex_pdf_url"),
         acc=data.get("acc", ""),
+        additional_instructions=data.get("additional_instructions", ""),
         jinja_hazards=[JinjaHazard(**h) for h in data.get("jinja_hazards", [])],
         hidden_hazard_count=data.get("hidden_hazard_count", 0),
         cover_letter=(
@@ -78,6 +79,23 @@ class AccUpdateRequest(BaseModel):
 async def update_session_acc(session_id: str, body: AccUpdateRequest):
     try:
         session_store.update_session(session_id, {"acc": body.acc})
+    except FileNotFoundError:
+        raise HTTPException(404, "Session not found")
+    return {"ok": True}
+
+
+class AdditionalInstructionsUpdateRequest(BaseModel):
+    additional_instructions: str
+
+
+@router.patch("/sessions/{session_id}/additional-instructions")
+async def update_session_additional_instructions(
+    session_id: str, body: AdditionalInstructionsUpdateRequest,
+):
+    try:
+        session_store.update_session(
+            session_id, {"additional_instructions": body.additional_instructions},
+        )
     except FileNotFoundError:
         raise HTTPException(404, "Session not found")
     return {"ok": True}

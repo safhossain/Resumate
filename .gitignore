@@ -1,8 +1,10 @@
+# Secrets
 **/.env
 **/.env.*
-**/__pycache__/
-node_modules/
-package-lock.json
+
+# Personal data (real resumes, contact details, generated outputs)
+me/
+backend/sessions/
 backend/outputs/
 backend/postings_new/
 backend/resources/
@@ -13,4 +15,23 @@ backend/fields_docx.json
 backend/fields_txt.json
 backend/fields.txt
 backend/sensitive_fields.json
-backend/sessions/
+
+# Python build + tooling
+**/__pycache__/
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node (lockfiles ARE committed, for reproducible installs)
+node_modules/
+
+# Personal Claude Code settings (.claude/launch.json stays shareable)
+.claude/settings.local.json
+
+# OS junk (frontend/resumate-webapp has its own .gitignore)
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -33,6 +33,7 @@ def resolve_placeholders(ctx: Dict[str, Optional[str]], max_passes=5):
     Repeatedly replace {{KEY}} in each ctx[value] with ctx[KEY], until
     no more changes occur (or max_passes is reached).
     """
+    # KNOB-MIRROR delimiters: nested {{ key }} references inside placeholder values
     pattern = re.compile(r"{{\s*([\w]+)\s*}}")
     for _ in range(max_passes):
         changed = False
@@ -50,6 +51,7 @@ def resolve_placeholders(ctx: Dict[str, Optional[str]], max_passes=5):
     return ctx
 
 # latex escaping .....................................................
+# KNOB escape.latex: LaTeX escaping of placeholder values (idempotent; skips values with \commands)
 _LATEX_ESC: Dict[str, str] = {
     '\\': r'\textbackslash{}',
     '&':  r'\&',
@@ -94,6 +96,7 @@ def escape_latex(ctx: Any) -> Any:
     return _deep_map(ctx, _escape_latex_str)
 
 # xml escaping .....................................................
+# KNOB escape.xml: XML escaping of placeholder values for docx
 _XML_ESC: Dict[str, str] = {
     '&':  '&amp;',
     '<':  '&lt;',

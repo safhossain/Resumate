@@ -59,6 +59,7 @@ ACTION_TYPES = ["add_row", "delete_row", "edit_cell"]
 ROW_HINT_SEP = " | "
 
 # Jinja tokens as they appear in generated docx templates.
+# KNOB-MIRROR delimiters: table cells holding a {{ token }} are protected from table actions
 _TOKEN_RE = re.compile(r"\{\{.*?\}\}|\{\{|\}\}", re.S)
 
 # Schema fragment for one action object; embedded by the cover-letter call

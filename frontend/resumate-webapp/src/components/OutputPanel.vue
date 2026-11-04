@@ -9,6 +9,7 @@ const session = useSessionStore()
 const activeTab = ref<'output' | 'changes' | 'diff' | 'cover'>('output')
 
 /* ── resizable panel ──────────────────────────────────────────────── */
+// KNOB ui.output_panel.size: Output panel min height, space kept above it, default height
 const MIN_HEIGHT = 56  // tall enough to show the header row only
 const RESERVED_TOP = 80 // px to leave above the panel for DocumentViewer
 const height = ref(288) // default ≈ old max-h-72
@@ -92,6 +93,13 @@ function downloadBadgeClass(stage: StageDownload['stage']): string {
 const stageDownloads = computed<StageDownload[]>(
   () => pipeline.latestOutput?.stage_downloads ?? [],
 )
+
+/** The stage link is the tailored file itself. Tex downloads are PDFs; docx and txt keep their own extension. */
+const mainFileExt = computed(() => {
+  if (session.fileFormat === 'docx') return '.docx'
+  if (session.fileFormat === 'txt') return '.txt'
+  return '.pdf'
+})
 
 /* ── diff tab ──────────────────────────────────────────────────────── */
 const stageDiffs = computed<StageDiff[]>(
@@ -348,8 +356,8 @@ const retryBlocked = computed(() => pipeline.isRetrying || pipeline.isGenerating
               :href="sd.pdf_url"
               download
               class="text-[11px] font-medium px-1.5 py-0.5 rounded hover:bg-white/10 transition-colors"
-              title="Download PDF"
-            >.pdf</a>
+              :title="`Download ${mainFileExt}`"
+            >{{ mainFileExt }}</a>
             <a
               v-if="sd.tex_url"
               :href="sd.tex_url"
@@ -483,12 +491,19 @@ const retryBlocked = computed(() => pipeline.isRetrying || pipeline.isGenerating
               class="text-[10px] text-gray-500"
             >{{ entry.page_count }}p / target {{ entry.target_pages }}p</span>
           </div>
-          <div class="px-4 pb-3 pt-1 border-t border-gray-800/60">
+          <div class="px-4 pb-3 pt-1 border-t border-gray-800/60 space-y-2">
+            <div
+              v-if="entry.summary"
+              class="rounded border border-teal-900/60 bg-teal-950/30 px-3 py-2"
+            >
+              <p class="text-[10px] uppercase tracking-wider text-teal-500 mb-0.5">Summary</p>
+              <p class="text-sm text-teal-100/90 leading-relaxed">{{ entry.summary }}</p>
+            </div>
             <p
               v-if="entry.text"
               class="text-sm text-gray-300 leading-relaxed whitespace-pre-wrap"
             >{{ entry.text }}</p>
-            <p v-else class="text-xs text-gray-600 italic">(empty summary returned for this stage)</p>
+            <p v-else-if="!entry.summary" class="text-xs text-gray-600 italic">(empty summary returned for this stage)</p>
           </div>
         </div>
         <p v-if="!clOutput.changes_log.length" class="text-sm text-gray-500 italic">
@@ -674,20 +689,38 @@ const retryBlocked = computed(() => pipeline.isRetrying || pipeline.isGenerating
           </button>
           <div
             v-if="isOpen(idx)"
-            class="px-4 pb-3 pt-1 border-t border-gray-800/60"
+            class="px-4 pb-3 pt-1 border-t border-gray-800/60 space-y-2"
           >
+            <!-- high-level summary (2-3 sentences) above the per-key list -->
+            <div
+              v-if="entry.summary"
+              class="rounded border border-blue-900/60 bg-blue-950/30 px-3 py-2"
+            >
+              <p class="text-[10px] uppercase tracking-wider text-blue-400 mb-0.5">Summary</p>
+              <p class="text-sm text-blue-100/90 leading-relaxed">{{ entry.summary }}</p>
+            </div>
             <p
               v-if="entry.text"
               class="text-sm text-gray-300 leading-relaxed whitespace-pre-wrap"
             >{{ entry.text }}</p>
-            <p v-else class="text-xs text-gray-600 italic">(empty summary returned for this stage)</p>
+            <p v-else-if="!entry.summary" class="text-xs text-gray-600 italic">(empty summary returned for this stage)</p>
           </div>
         </div>
       </template>
 
       <!-- legacy single-string fallback (older outputs without changes_log) -->
-      <template v-else-if="pipeline.latestOutput.changes_made">
-        <p class="text-sm text-gray-300 leading-relaxed whitespace-pre-wrap">{{ pipeline.latestOutput.changes_made }}</p>
+      <template v-else-if="pipeline.latestOutput.changes_made || pipeline.latestOutput.changes_summary">
+        <div
+          v-if="pipeline.latestOutput.changes_summary"
+          class="rounded border border-blue-900/60 bg-blue-950/30 px-3 py-2"
+        >
+          <p class="text-[10px] uppercase tracking-wider text-blue-400 mb-0.5">Summary</p>
+          <p class="text-sm text-blue-100/90 leading-relaxed">{{ pipeline.latestOutput.changes_summary }}</p>
+        </div>
+        <p
+          v-if="pipeline.latestOutput.changes_made"
+          class="text-sm text-gray-300 leading-relaxed whitespace-pre-wrap"
+        >{{ pipeline.latestOutput.changes_made }}</p>
       </template>
 
       <p v-else class="text-sm text-gray-500 italic">No changes summary returned.</p>

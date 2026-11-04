@@ -24,7 +24,7 @@ total, mirroring the resume pipeline). txt has no pages, so no retries.
 from __future__ import annotations
 
 from .AI_API.api_scripts.api_gateway import ask_json
-from .LLM_CALL import _resolve_model
+from .LLM_CALL import _resolve_model, append_user_instructions
 from backend.loading_spinner import with_loading
 
 
@@ -80,6 +80,8 @@ def build_template_schema(placeholders: dict, with_actions: bool) -> dict:
         required.append("actions")
     props["changes_made"] = {"type": "string"}
     required.append("changes_made")
+    props["changes_summary"] = {"type": "string"}
+    required.append("changes_summary")
     return {
         "type": "object",
         "properties": props,
@@ -93,8 +95,9 @@ FREEFORM_SCHEMA: dict = {
     "properties": {
         "cover_letter_text": {"type": "string"},
         "changes_made": {"type": "string"},
+        "changes_summary": {"type": "string"},
     },
-    "required": ["cover_letter_text", "changes_made"],
+    "required": ["cover_letter_text", "changes_made", "changes_summary"],
     "additionalProperties": False,
 }
 
@@ -103,6 +106,7 @@ FREEFORM_SCHEMA: dict = {
 # Prompt sections
 # ---------------------------------------------------------------------------
 
+# KNOB prompt.cover_letter: cover-letter prompts: shared rules here; template, freeform (letter length) and retry sections below
 _SHARED_RULES = """
 ------------------------------------------------------------
 SHARED RULES
@@ -144,6 +148,9 @@ OUTPUT (JSON object, strict schema)
     - "actions": table actions (only when table_state was provided; may be an empty array).
     - "changes_made": a numbered list summarizing what changed and why. Include one entry per
       changed placeholder and one per table action. Write NONE for untouched placeholders.
+    - "changes_summary": at most 2-3 sentences of plain prose (no list, no key names) giving
+      the higher-level picture: what the letter now emphasises, which posting requirements it
+      answers, and what was cut. It complements changes_made, it does not repeat it.
 
 PLACEHOLDER RULES
     - Return exactly the same keys as the input "placeholders" object — no more, no less.
@@ -197,6 +204,9 @@ INPUT (JSON object)
 OUTPUT (JSON object, strict schema)
     - "cover_letter_text": the complete letter as plain text (no markdown, no HTML).
     - "changes_made": 2-4 numbered lines summarizing how the letter targets this posting.
+    - "changes_summary": at most 2-3 sentences of plain prose (no list) describing the overall
+      angle of the letter: the main strengths it leads with and which posting requirements it
+      answers. It complements changes_made, it does not repeat it.
 
 LETTER RULES
     - Structure: greeting, 2-4 body paragraphs, closing + signature line.
@@ -243,6 +253,8 @@ def CL_CALL_TEMPLATE(
     page_hint: int | None = None,
     table_state: list[dict] | None = None,
     retry_info: dict | None = None,
+    additional_instructions: str | None = None,
+    final_instructions: str | None = None,
 ) -> dict:
     """Template-mode call (uploaded cover letter).
 
@@ -251,8 +263,8 @@ def CL_CALL_TEMPLATE(
     *retry_info* (page retries): {attempt, max_attempts, actual_pages,
     target_pages, last_page_fill_pct}.
 
-    Returns {placeholders?, actions?, changes_made} — missing keys are
-    normalized to {} / [].
+    Returns {placeholders?, actions?, changes_made, changes_summary} — missing
+    keys are normalized to {} / [] / "".
     """
     selected = _resolve_model(model)
     with_actions = bool(table_state)
@@ -276,10 +288,16 @@ def CL_CALL_TEMPLATE(
     if with_actions:
         body["table_state"] = table_state
 
-    resp = ask_json(selected, str(body), schema, system=system)
+    resp = ask_json(
+        selected,
+        append_user_instructions(str(body), additional_instructions, final_instructions),
+        schema,
+        system=system,
+    )
     resp.setdefault("placeholders", {})
     resp.setdefault("actions", [])
     resp.setdefault("changes_made", "")
+    resp.setdefault("changes_summary", "")
     return resp
 
 
@@ -288,6 +306,8 @@ def CL_CALL_FREEFORM(
     payload: dict,
     markers: list[str],
     model: str | None = None,
+    additional_instructions: str | None = None,
+    final_instructions: str | None = None,
 ) -> dict:
     """Freeform-mode call (no uploaded cover letter) → plain-text letter.
 
@@ -298,7 +318,13 @@ def CL_CALL_FREEFORM(
     body = dict(payload)
     body["markers"] = markers
     system = _FREEFORM_SYSTEM + _SHARED_RULES
-    resp = ask_json(selected, str(body), FREEFORM_SCHEMA, system=system)
+    resp = ask_json(
+        selected,
+        append_user_instructions(str(body), additional_instructions, final_instructions),
+        FREEFORM_SCHEMA,
+        system=system,
+    )
     resp.setdefault("cover_letter_text", "")
     resp.setdefault("changes_made", "")
+    resp.setdefault("changes_summary", "")
     return resp

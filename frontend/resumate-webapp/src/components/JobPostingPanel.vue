@@ -22,6 +22,26 @@ const pipeline = usePipelineStore()
       class="min-h-[120px] max-h-[400px] resize-y bg-gray-800/60 border border-gray-700 rounded-lg p-3 text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:ring-1 focus:ring-blue-500"
     />
 
+    <!-- additional instructions (saved on the session, like ACC) -->
+    <label class="text-xs text-gray-500 mt-3 mb-1 uppercase tracking-wider">Additional Instructions</label>
+    <textarea
+      v-model="pipeline.additionalInstructions"
+      placeholder="Optional. Saved with this session. Sent with every LLM call, including retries."
+      @blur="pipeline.flushAdditionalInstructions()"
+      class="min-h-[100px] max-h-[320px] resize-y bg-gray-800/60 border border-gray-700 rounded-lg p-3 text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:ring-1 focus:ring-blue-500"
+    />
+
+    <!-- final instructions (run-only; not saved; appended last to the prompt) -->
+    <label class="text-xs text-gray-500 mt-3 mb-1 uppercase tracking-wider flex items-baseline gap-1.5">
+      Final Instructions
+      <span class="normal-case tracking-normal text-[10px] text-gray-600">not saved</span>
+    </label>
+    <textarea
+      v-model="pipeline.finalInstructions"
+      placeholder="Optional, this run only. Not saved with the session; cleared when you switch sessions. Appended last to the prompt and overrides Additional Instructions on conflict."
+      class="min-h-[80px] max-h-[320px] resize-y bg-gray-800/60 border border-dashed border-gray-700 rounded-lg p-3 text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:ring-1 focus:ring-blue-500"
+    />
+
     <p v-if="pipeline.error" class="mt-2 text-xs text-red-400">{{ pipeline.error }}</p>
   </div>
 </template>

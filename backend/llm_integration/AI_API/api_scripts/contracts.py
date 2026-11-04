@@ -1,6 +1,7 @@
 from enum import Enum
 from typing import TypedDict, get_type_hints
 
+# KNOB moddeg.levels: the five rewrite levels; values are what the CLI and API accept
 class MOD_DEG(Enum):
     LOW         = "low"
     MID_LOW     = "medium-low"
@@ -19,6 +20,7 @@ class LLM_I(TypedDict):
 class LLM_O(TypedDict):
     placeholders: dict[str, str]
     changes_made: str
+    changes_summary: str
 
 def get_mod_deg_str()->str:
     a   = "MOD_DEG(Enum):\n"

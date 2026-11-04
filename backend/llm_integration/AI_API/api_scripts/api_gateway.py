@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 
 from .contracts import LLM_I, LLM_O
 
+# KNOB-MIRROR env.file: CLI path: finds AI_API/.env by walking up from this file
 load_dotenv()
 
 # Official token prices ($ / 1M tokens) as of 2026-09-20. Tiers are relative
@@ -38,6 +39,7 @@ load_dotenv()
 # model vs flagship grok-4.6. Kimi: k2.6 is the latest general-purpose (non-
 # flagship) model; k3 is flagship, k2.7-code is coding-only.
 
+# KNOB model.tiers: allowed pricing-tier labels (shown as 'key (tier)' in the dropdown)
 MODEL_TIERS = ("high", "medium", "light")
 
 # Claude output budget. `max_tokens` is a hard cap on thinking + visible text
@@ -47,6 +49,7 @@ MODEL_TIERS = ("high", "medium", "light")
 # LaTeX-heavy JSON + changes_made) ran out of budget before any `text` block
 # was emitted -> stop_reason="max_tokens", no JSON. This is a ceiling, not
 # spend: only generated tokens are billed.
+# KNOB llm.claude.max_tokens: Claude output cap (thinking + text); retried once at 2x on max_tokens
 CLAUDE_MAX_TOKENS = 16_000
 
 # Effort for Claude models whose thinking is adaptive-and-on by default
@@ -55,8 +58,10 @@ CLAUDE_MAX_TOKENS = 16_000
 # Opus 5 rejects it above effort "high" and Anthropic warns that Opus 5 with
 # thinking off can leak internal tags into text. Haiku 4.5 is extended-thinking
 # only (off by default; `adaptive` -> 400), so it gets no thinking/effort config.
+# KNOB llm.claude.effort: effort level sent to adaptive-thinking Claude models
 CLAUDE_ADAPTIVE_EFFORT = "low"
 
+# KNOB model.catalog: every selectable model: key, provider, model_id, pricing tier, Claude thinking flag
 MODELS: dict[str, dict] = {
     "claude/opus-5":          {"provider": "claude",   "model_id": "claude-opus-5",            "tier": "high",   "thinking": "adaptive"},
     "claude/sonnet-5":        {"provider": "claude",   "model_id": "claude-sonnet-5",          "tier": "medium", "thinking": "adaptive"},
@@ -329,6 +334,7 @@ def _gemini_ask_json(model_id: str, prompt: str, schema: dict, system: Optional[
 # serialised into the system prompt and validated client-side (with retries).
 # V4 models think by default and reasoning shares `max_tokens` with the answer
 # (max output 384K), so keep the cap generous -- same failure class as Claude.
+# KNOB llm.deepseek.max_tokens: DeepSeek output cap (reasoning + answer)
 DEEPSEEK_MAX_TOKENS = 16_000
 
 def _deepseek_ask(model_id: str, prompt: str, system: Optional[str]) -> str:
@@ -351,6 +357,7 @@ def _deepseek_ask_json(model_id: str, prompt: str, schema: dict, system: Optiona
     messages = _build_messages(sys_content, prompt)
 
     last_content: Optional[str] = None
+    # KNOB llm.deepseek.json_attempts: times DeepSeek is re-asked when it returns empty/invalid JSON
     for _ in range(3):
         resp = client.chat.completions.create(
             model=model_id,
@@ -419,6 +426,7 @@ def _make_openai_json(env_var: str, base_url: Optional[str]):
 #   json_handler(model_id, prompt, schema, system) -> LLM_O
 # OpenAI + xAI: Responses API. Kimi k2.6: Chat Completions (their /responses
 # docs currently list only kimi-k3). DeepSeek stays on json_object.
+# KNOB llm.providers: provider -> (text, json) handlers, incl. API-key env var names and base URLs
 _PROVIDERS: dict[str, tuple] = {
     "claude":   (_claude_ask, _claude_ask_json),
     "openai":   (_make_responses_text("OPENAI_API_KEY", None),

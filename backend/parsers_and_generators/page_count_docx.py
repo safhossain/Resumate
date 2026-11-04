@@ -42,6 +42,7 @@ def _libreoffice_to_pdf(docx_path: Path, lo: str, tmp_dir: str) -> Optional[Path
         str(docx_path),
     ]
     try:
+        # KNOB render.libreoffice_timeout: seconds allowed for docx -> PDF conversion (page counting)
         subprocess.run(cmd, check=True, capture_output=True, timeout=120)
     except subprocess.CalledProcessError as e:
         print(f"WARNING: LibreOffice conversion failed (exit {e.returncode}).")

@@ -6,6 +6,7 @@ import { useSessionStore } from '../stores/session'
 const pipeline = usePipelineStore()
 const session = useSessionStore()
 
+// KNOB-MIRROR moddeg.levels: labels shown in the top-bar dropdown
 const moddegOptions = [
   { value: 'low', label: 'Low' },
   { value: 'medium-low', label: 'Med-Low' },
@@ -42,7 +43,8 @@ const disabledReason = computed(() => {
 })
 
 /** Return to the initial no-session view (does not delete saved sessions on disk). */
-function goHome() {
+async function goHome() {
+  await pipeline.flushAdditionalInstructions()
   pipeline.reset()
   session.reset()
 }
@@ -50,13 +52,16 @@ function goHome() {
 
 <template>
   <header class="flex items-center gap-4 px-5 py-2.5 bg-gray-900 border-b border-gray-800 flex-shrink-0">
+    <!-- logo + title: one button, so both go home -->
     <button
       type="button"
-      class="text-lg font-bold tracking-tight text-blue-400 mr-4 select-none cursor-pointer rounded px-0.5 transition-colors hover:text-blue-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
+      class="flex items-center gap-2 text-lg font-bold tracking-tight text-blue-400 mr-4 select-none cursor-pointer rounded px-0.5 transition-colors hover:text-blue-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
       title="Back to start (clear current session)"
       @click="goHome"
     >
-      Resumate
+      <!-- KNOB-MIRROR branding: top-bar logo + title (click goes home) -->
+      <img src="/Resumate-Logo.png" alt="" class="h-7 w-7 object-contain" draggable="false" />
+      <span>Resumate</span>
     </button>
 
     <!-- model -->

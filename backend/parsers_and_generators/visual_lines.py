@@ -25,6 +25,7 @@ _BULLET_CHARS = set("•●▪›◦⁃–-")
 _BULLET_RE = re.compile(
     r'^[\s\u2022\u2023\u25e6\u2043\u2219\u25cf\u25aa\u25ab\-\*\•●▪›◦⁃]+\s'
 )
+# KNOB mbp.y_tolerance: pts; spans within this vertical distance are one visual line
 Y_CLUSTER_TOLERANCE = 3.0  # pts — spans within this Y range are same visual line
 
 
@@ -237,8 +238,10 @@ def group_into_elements(
 # MBP analysis — tier classification + fuzzy match to placeholder keys
 # ---------------------------------------------------------------------------
 
+# KNOB mbp.tiers: last-line fill cutoffs: < A = Tier A, < B = Tier B, rest = Tier C
 TIER_A_THRESHOLD = 0.25   # last-line fill below this → easy win
 TIER_B_THRESHOLD = 0.55   # last-line fill below this → moderate effort
+# KNOB mbp.bullet_overhead: chars the bullet marker + indent eat from a line's capacity
 BULLET_OVERHEAD = 8       # chars eaten by bullet marker + indent in rendered output
 
 _STRIP_BULLETS_RE = re.compile(
@@ -247,6 +250,7 @@ _STRIP_BULLETS_RE = re.compile(
 
 # Keys whose rendered text includes template content (dates, labels, etc.)
 # that the LLM cannot control — skip these from MBP targeting.
+# KNOB mbp.skip_keys: key suffixes never offered as shortening targets
 _SKIP_KEY_SUFFIXES = ("_name", "_role", "_url", "_tech")
 
 
@@ -338,6 +342,7 @@ def analyze_mbps(
     lines_on_last = sum(1 for vl in visual_lines if vl.page_num == max_page)
 
     # Fuzzy-match MBP elements to placeholder keys
+    # KNOB mbp.match_threshold: min fuzzy-match ratio to link rendered text back to a placeholder key
     match_threshold = 0.55
     used_keys: set[str] = set()
     mbp_details: list[MbpDetail] = []

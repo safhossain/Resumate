@@ -9,6 +9,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 from typing import Optional
 
+# KNOB storage.sessions_dir: where webapp sessions (JSON + files + outputs) live
 SESSIONS_DIR = Path(__file__).resolve().parent.parent / "sessions"
 
 
@@ -43,6 +44,7 @@ def _save(session_id: str, data: dict) -> None:
 # optional sub-document slot with its own structure/placeholders/hazards.
 DOC_KINDS = ("resume", "cover_letter")
 
+# KNOB-MIRROR formats.upload: format -> stored file suffix
 _FMT_SUFFIX = {"docx": ".docx", "txt": ".txt", "tex": ".tex"}
 
 

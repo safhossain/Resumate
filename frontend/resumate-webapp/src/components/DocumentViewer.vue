@@ -10,6 +10,7 @@ const session = useSessionStore()
 const pipeline = usePipelineStore()
 
 /** How-to-use right pane: default expanded; slides off to the right when minimized. */
+// KNOB ui.how_to_use.open: How-to-use panel expanded on first load
 const howToUseOpen = ref(true)
 
 watch(() => session.hasSession, (has, prev) => {
@@ -59,6 +60,7 @@ let dragState: {
 /** Suppress click/selection side-effects briefly after a drag ends. */
 let suppressInteractionUntil = 0
 
+// KNOB-MIRROR ui.highlight.colors: resize-handle colors repeat the highlight colors
 const handleColor = computed(() =>
   resizeHandles.value?.type === 'sensitive' ? 'rgb(245, 158, 11)' : 'rgb(59, 130, 246)',
 )
@@ -89,6 +91,7 @@ const quickLabelDuplicate = computed(() => {
 /* ── ephemeral toasts ────────────────────────────────────────────── */
 const toast = ref<{ text: string; kind: 'error' | 'warning' } | null>(null)
 let toastTimer: ReturnType<typeof setTimeout> | null = null
+// KNOB-MIRROR ui.toast.durations: in-viewer toast default duration
 function showToast(message: string, kind: 'error' | 'warning' = 'error', ms = 5500) {
   toast.value = { text: message, kind }
   if (toastTimer) clearTimeout(toastTimer)
@@ -1192,8 +1195,9 @@ watch(
         <ol class="text-[11px] text-gray-500 space-y-1.5 list-decimal list-inside leading-relaxed">
           <li>Upload a <b class="text-gray-300">.docx</b>, <b class="text-gray-300">.txt</b>, or <b class="text-gray-300">.tex</b> resume in the left panel, or open a <b class="text-gray-300">saved session</b>.</li>
           <li><span class="text-blue-400">Highlight</span> text to mark as a <b class="text-blue-400">tailor</b> (LLM rewrites) or <b class="text-amber-400">sensitive</b> (local-only) placeholder.</li>
-          <li>Paste the <b class="text-gray-300">job posting</b> in the left panel.</li>
-          <li>Pick model &amp; settings in the top bar.</li>
+          <li>Paste the <b class="text-gray-300">job posting</b> in the left panel. Optional <b class="text-gray-300">Additional Instructions</b> under ACC are saved with the session and sent with the resume and cover letter, including retries. <b class="text-gray-300">Final Instructions</b> below them are for this run only: not saved, appended last to the prompt, and they win over Additional Instructions on conflict.</li>
+          <!-- KNOB-MIRROR pages.default: How-to-use text quotes the default -->
+          <li>Pick model &amp; settings in the top bar. <b class="text-gray-300">Pages</b> defaults to 1 for both the resume and the cover letter; clear the box to drop the page limit.</li>
           <li><b class="text-gray-400">Faux</b> (top bar): when on, the LLM may add plausible skills or experience that fit your profile and the job; when off, it only rewrites using facts already in your resume and ACC.</li>
           <li>Hit <b class="text-gray-300">Tailor Resume</b>.</li>
         </ol>

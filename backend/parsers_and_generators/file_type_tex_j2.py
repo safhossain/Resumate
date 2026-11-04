@@ -9,6 +9,8 @@ from .brace_utils import brace_balance_errors
 from .tex_to_pdf import gen_pdf
 from ..constants import REMOVE_SENTINEL
 
+# KNOB sentinel.tex_macro: LaTeX bullet macro (\resumeItem) whose sentinel lines get stripped
+# KNOB-MIRROR sentinel.remove: built from REMOVE_SENTINEL
 _SENTINEL_RE = re.compile(
     r'\\resumeItem\s*\{' + re.escape(REMOVE_SENTINEL) + r'\}\s*\n?'
 )

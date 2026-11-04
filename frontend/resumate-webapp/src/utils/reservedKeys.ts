@@ -8,4 +8,5 @@ export function userTimezone(): string {
 }
 
 /** Reserved placeholder keys (must match backend ``RESERVED_SENSITIVE_KEYS``). */
+// KNOB-MIRROR reserved.keys: frontend copy for UX hints
 export const RESERVED_SENSITIVE_KEYS = new Set(['date_0'])

@@ -17,6 +17,7 @@ def render_and_generate(context: Dict[str, str], resume_path: Union[str, PathLik
 
     is_tex = resume_name.endswith((".tex.j2", ".tex"))
 
+    # KNOB delimiters: Jinja delimiters: ((( ))) / {%% %%} / {## ##} for .tex.j2; {{ }} etc. for docx + txt
     env = Environment(
         loader=FileSystemLoader(resume_parent_dir),
         autoescape=False,

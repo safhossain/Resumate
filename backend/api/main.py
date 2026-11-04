@@ -5,6 +5,7 @@ from pathlib import Path
 
 # Load the .env that lives alongside the AI API scripts — works regardless of
 # where uvicorn is launched from.
+# KNOB env.file: where API keys are loaded from: backend/llm_integration/AI_API/.env
 _env_file = Path(__file__).resolve().parent.parent / "llm_integration" / "AI_API" / ".env"
 load_dotenv(_env_file)
 
@@ -19,6 +20,7 @@ app = FastAPI(title="Resumate API", version="0.1.0")
 
 app.add_middleware(
     CORSMiddleware,
+    # KNOB-MIRROR dev.ports: UI origins allowed by CORS
     allow_origins=[
         "http://localhost:5173",
         "http://127.0.0.1:5173",

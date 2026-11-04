@@ -6,11 +6,24 @@ import {
   retryTailor as apiRetry,
   fetchModels as apiFetchModels,
   updateSessionAcc as apiUpdateAcc,
+  updateSessionAdditionalInstructions as apiUpdateInstructions,
   generateCoverLetter as apiGenerateCl,
 } from '../api/client'
 import { userTimezone } from '../utils/reservedKeys'
 import { showFlash } from '../utils/flash'
 import { useSessionStore } from './session'
+
+/** Default page target for both the resume and the cover letter. */
+// KNOB pages.default: webapp page target for resume AND cover letter (null = no limit); CLI --pages has no default
+const DEFAULT_PAGES = 1
+
+/** Delay after the last keystroke before ACC / Additional Instructions are saved. */
+// KNOB ui.autosave.debounce: delay before ACC / Additional Instructions are saved to the session
+const SAVE_DEBOUNCE_MS = 1000
+
+/** How long a failed tailor / retry stays visible in the flash toast. */
+// KNOB-MIRROR ui.toast.durations: tailor / retry failure toast duration
+const ERROR_FLASH_MS = 8000
 
 export const usePipelineStore = defineStore('pipeline', () => {
   /* ── config ─────────────────────────────────────────────────────── */
@@ -18,14 +31,23 @@ export const usePipelineStore = defineStore('pipeline', () => {
   const models = ref<ModelInfo[]>([])
   const defaultModel = ref<string>('')
   const model = ref<string>('')
+  // KNOB moddeg.default: webapp default rewrite level
   const moddeg = ref<string>('low')
+  // KNOB faux.default: webapp default for the Faux checkbox
   const faux = ref(false)
-  const pages = ref<number | null>(null)
+  /** Resume page target. Defaults to 1; clear the box to disable. */
+  const pages = ref<number | null>(DEFAULT_PAGES)
   const jobPosting = ref('')
   const acc = ref('')
+  /** Saved on the session, same as ACC. Sent with resume and cover-letter calls. */
+  const additionalInstructions = ref('')
+  /** Run-only instructions: live browser state, never written to the session,
+   * cleared on session switch / reset. Appended last to every LLM prompt. */
+  const finalInstructions = ref('')
 
   /* ── pipeline state ─────────────────────────────────────────────── */
   /* ── ui prefs ───────────────────────────────────────────────────── */
+  // KNOB ui.quick_label.default: Quick label checkbox starts on
   const quickLabel = ref(true)
 
   /* ── pipeline state ─────────────────────────────────────────────── */
@@ -36,16 +58,17 @@ export const usePipelineStore = defineStore('pipeline', () => {
 
   /* ── cover-letter pipeline state ────────────────────────────────── */
   /** Auto-Generate-CoverLetter checkbox: start CL generation after every RO. */
+  // KNOB ui.auto_cover_letter.default: Auto-generate cover letter after each resume output
   const autoGenCl = ref(true)
-  /** CoverLetter-Page-Constraints (docx/tex uploads only; txt has no pages). */
-  const clPages = ref<number | null>(null)
+  /** CoverLetter-Page-Constraints (docx/tex uploads only; txt has no pages). Defaults to 1. */
+  const clPages = ref<number | null>(DEFAULT_PAGES)
   const isGeneratingCl = ref(false)
   const latestClOutput = ref<CoverLetterResponse | null>(null)
   const clError = ref<string | null>(null)
 
   /* ── actions ────────────────────────────────────────────────────── */
 
-  /* ── persist ACC to session on change (debounced 1 s) ──────────── */
+  /* ── persist ACC and additional instructions (debounced 1 s) ──── */
   let _accSaveTimer: ReturnType<typeof setTimeout> | null = null
   watch(acc, (value) => {
     const session = useSessionStore()
@@ -53,8 +76,69 @@ export const usePipelineStore = defineStore('pipeline', () => {
     if (_accSaveTimer) clearTimeout(_accSaveTimer)
     _accSaveTimer = setTimeout(() => {
       apiUpdateAcc(session.sessionId!, value).catch(() => { /* silent */ })
-    }, 1000)
+    }, SAVE_DEBOUNCE_MS)
   })
+
+  let _instrSaveTimer: ReturnType<typeof setTimeout> | null = null
+  let _instrPending: { sessionId: string; value: string } | null = null
+  /** Bumped by load/reset. One watch flush consumes every bump, so a
+   * programmatic replace cannot swallow the next edit. */
+  let _instrApplyGen = 0
+  let _instrSeenGen = 0
+
+  watch(additionalInstructions, (value) => {
+    if (_instrSeenGen !== _instrApplyGen) {
+      _instrSeenGen = _instrApplyGen
+      return
+    }
+    const sessionId = useSessionStore().sessionId
+    if (!sessionId) return
+    _instrPending = { sessionId, value }
+    if (_instrSaveTimer) clearTimeout(_instrSaveTimer)
+    _instrSaveTimer = setTimeout(() => {
+      void flushAdditionalInstructions()
+    }, SAVE_DEBOUNCE_MS)
+  })
+
+  /** Write any not-yet-saved instructions to the session they were typed in. */
+  async function flushAdditionalInstructions() {
+    if (_instrSaveTimer) {
+      clearTimeout(_instrSaveTimer)
+      _instrSaveTimer = null
+    }
+    const pending = _instrPending
+    _instrPending = null
+    if (!pending) return
+    try {
+      await apiUpdateInstructions(pending.sessionId, pending.value)
+    } catch (err) {
+      if (!_instrPending) _instrPending = pending
+      console.error('Could not save additional instructions', err)
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pagehide', () => {
+      const pending = _instrPending
+      if (!pending) return
+      if (_instrSaveTimer) clearTimeout(_instrSaveTimer)
+      _instrSaveTimer = null
+      _instrPending = null
+      fetch(`/api/sessions/${pending.sessionId}/additional-instructions`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ additional_instructions: pending.value }),
+        keepalive: true,
+      }).catch(() => { /* page is going away */ })
+    })
+  }
+
+  /** Replace the box from session load or reset without scheduling a save. */
+  function replaceAdditionalInstructions(value: string) {
+    if (additionalInstructions.value === value) return
+    _instrApplyGen++
+    additionalInstructions.value = value
+  }
 
   async function loadModels() {
     try {
@@ -80,6 +164,8 @@ export const usePipelineStore = defineStore('pipeline', () => {
         session_id: session.sessionId,
         job_posting: jobPosting.value,
         acc: acc.value,
+        additional_instructions: additionalInstructions.value,
+        final_instructions: finalInstructions.value,
         model: model.value || undefined,
         moddeg: moddeg.value,
         faux: faux.value,
@@ -89,7 +175,7 @@ export const usePipelineStore = defineStore('pipeline', () => {
       ok = true
     } catch (e: unknown) {
       error.value = e instanceof Error ? e.message : String(e)
-      showFlash(error.value, 'error', 8000)
+      showFlash(error.value, 'error', ERROR_FLASH_MS)
     } finally {
       isTailoring.value = false
     }
@@ -108,11 +194,13 @@ export const usePipelineStore = defineStore('pipeline', () => {
         session.sessionId,
         latestOutput.value.output_id,
         userTimezone(),
+        additionalInstructions.value,
+        finalInstructions.value,
       )
       ok = true
     } catch (e: unknown) {
       error.value = e instanceof Error ? e.message : String(e)
-      showFlash(error.value, 'error', 8000)
+      showFlash(error.value, 'error', ERROR_FLASH_MS)
     } finally {
       isRetrying.value = false
     }
@@ -149,6 +237,8 @@ export const usePipelineStore = defineStore('pipeline', () => {
         latestOutput.value.output_id,
         effPages,
         userTimezone(),
+        additionalInstructions.value,
+        finalInstructions.value,
       )
       await session.refreshCoverLetter().catch(() => {})
     } catch (e: unknown) {
@@ -163,9 +253,11 @@ export const usePipelineStore = defineStore('pipeline', () => {
     error.value = null
     jobPosting.value = ''
     acc.value = ''
+    replaceAdditionalInstructions('')
+    finalInstructions.value = ''
     latestClOutput.value = null
     clError.value = null
-    clPages.value = null
+    clPages.value = DEFAULT_PAGES
   }
 
   return {
@@ -177,6 +269,10 @@ export const usePipelineStore = defineStore('pipeline', () => {
     pages,
     jobPosting,
     acc,
+    additionalInstructions,
+    finalInstructions,
+    replaceAdditionalInstructions,
+    flushAdditionalInstructions,
     quickLabel,
     isTailoring,
     isRetrying,

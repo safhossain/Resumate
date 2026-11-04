@@ -16,6 +16,7 @@ interpolate into the f-string ``SYSTEM_PROMPT`` and to ride along the
 ``.format()`` retry templates without brace-escaping issues. Keep it that way.
 """
 
+# KNOB prompt.moddeg_guide: mod_deg rubric + few-shot examples; must contain no { or } characters
 _RUBRIC = """\
 LEVEL RUBRIC (what each discrete level means - same intensity in every industry)
     faux=false (NO new facts; only rephrase / reorder / reframe existing truth):

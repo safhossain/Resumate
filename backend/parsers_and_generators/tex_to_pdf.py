@@ -32,6 +32,7 @@ def gen_pdf(tex_file: Union[str, PathLike, Path],
     with tempfile.TemporaryDirectory() as build_dir:
         build_dir_path = Path(build_dir)
 
+        # KNOB render.pdflatex: pdflatex command + flags (no timeout today)
         cmd = [
             "pdflatex",
             "-halt-on-error",

@@ -25,6 +25,7 @@ import {
   waitForApi,
 } from '../api/client'
 
+// KNOB-MIRROR placeholder.key_rules: frontend copy used while typing a key
 export function sanitizeKey(raw: string): string {
   let s = raw.toLowerCase().replace(/-/g, '_').replace(/\s+/g, '_')
   s = s.replace(/[^a-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '')
@@ -380,9 +381,11 @@ export const useSessionStore = defineStore('session', () => {
     coverLetter.value = data.cover_letter ?? null
     activeDoc.value = 'resume'
 
-    // Restore persisted ACC into the pipeline store (lazy import avoids circular dep)
+    // Restore persisted ACC and additional instructions (lazy import avoids circular dep)
     const { usePipelineStore } = await import('./pipeline')
-    usePipelineStore().acc = data.acc ?? ''
+    const pipeline = usePipelineStore()
+    pipeline.acc = data.acc ?? ''
+    pipeline.replaceAdditionalInstructions(data.additional_instructions ?? '')
   }
 
   /** Refresh only the cover-letter slot from the server (e.g. after a

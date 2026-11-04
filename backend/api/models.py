@@ -76,10 +76,16 @@ class TailorRequest(BaseModel):
     job_posting: str
     acc: str = ""
     model: Optional[str] = None
+    # KNOB-MIRROR moddeg.default: API default when a request omits moddeg
     moddeg: str = "low"
+    # KNOB-MIRROR faux.default: API default when a request omits faux
     faux: bool = False
     pages: Optional[int] = None
     timezone: Optional[str] = None  # IANA tz for reserved keys (e.g. date_0)
+    # Also stored on the session (debounced). Empty means omit the prompt block.
+    additional_instructions: str = ""
+    # Run-only; never stored on the session. Appended last to the user prompt.
+    final_instructions: str = ""
 
 
 class PageInfoResponse(BaseModel):
@@ -94,6 +100,7 @@ class ChangeLogEntry(BaseModel):
     stage: str               # "initial" | "auto_retry" | "manual_retry"
     label: str               # human-friendly stage description
     text: str                # raw changes_made string from the LLM
+    summary: str = ""        # 2-3 sentence high-level changes_summary from the LLM
     page_count: Optional[int] = None
     target_pages: Optional[int] = None
 
@@ -139,6 +146,7 @@ class TailorResponse(BaseModel):
     can_retry: bool = False
     retry_number: int = 0
     changes_made: Optional[str] = None  # most recent stage text (legacy)
+    changes_summary: Optional[str] = None  # most recent stage high-level summary
     changes_log: list[ChangeLogEntry] = []
     render_error: Optional[str] = None
     stage_downloads: list[StageDownload] = []  # per-stage download links
@@ -149,6 +157,8 @@ class RetryRequest(BaseModel):
     session_id: str
     output_id: str
     timezone: Optional[str] = None  # IANA tz for reserved keys (e.g. date_0)
+    additional_instructions: str = ""
+    final_instructions: str = ""  # run-only, not stored
 
 
 class SessionSummary(BaseModel):
@@ -194,6 +204,8 @@ class CoverLetterGenerateRequest(BaseModel):
     output_id: str  # the resume output the letter is based on
     pages: Optional[int] = None  # CL page constraint (docx/tex uploads only)
     timezone: Optional[str] = None  # IANA tz for reserved keys (e.g. date_0)
+    additional_instructions: str = ""
+    final_instructions: str = ""  # run-only, not stored
 
 
 class TableActionLogEntry(BaseModel):
@@ -212,6 +224,7 @@ class CoverLetterResponse(BaseModel):
     page_info: Optional[PageInfoResponse] = None
     retry_count: int = 0  # automatic page retries performed (0-2)
     changes_made: Optional[str] = None
+    changes_summary: Optional[str] = None
     changes_log: list[ChangeLogEntry] = []
     stage_diffs: list[StageDiff] = []
     table_actions: list[TableActionLogEntry] = []
@@ -234,6 +247,7 @@ class SessionDetail(BaseModel):
     outputs: list
     tex_pdf_url: Optional[str] = None
     acc: str = ""
+    additional_instructions: str = ""
     jinja_hazards: list[JinjaHazard] = []
     hidden_hazard_count: int = 0
     cover_letter: Optional[CoverLetterInfo] = None

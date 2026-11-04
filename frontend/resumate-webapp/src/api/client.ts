@@ -70,6 +70,9 @@ export interface TailorRequest {
   faux: boolean
   pages?: number | null
   timezone?: string
+  additional_instructions?: string
+  /** Run-only; never stored on the session. Appended last to the prompt. */
+  final_instructions?: string
 }
 
 export interface PageInfo {
@@ -83,6 +86,8 @@ export interface ChangeLogEntry {
   stage: 'initial' | 'auto_retry' | 'manual_retry'
   label: string
   text: string
+  /** 2-3 sentence high-level summary of the sort of changes made this stage. */
+  summary: string
   page_count: number | null
   target_pages: number | null
 }
@@ -118,6 +123,7 @@ export interface TailorResponse {
   can_retry: boolean
   retry_number: number
   changes_made: string | null
+  changes_summary: string | null
   changes_log: ChangeLogEntry[]
   render_error: string | null
   stage_downloads: StageDownload[]
@@ -172,6 +178,7 @@ export interface CoverLetterResponse {
   page_info: PageInfo | null
   retry_count: number
   changes_made: string | null
+  changes_summary: string | null
   changes_log: ChangeLogEntry[]
   stage_diffs: StageDiff[]
   table_actions: TableActionLogEntry[]
@@ -194,6 +201,7 @@ export interface SessionDetail {
   outputs: unknown[]
   tex_pdf_url: string | null
   acc: string
+  additional_instructions: string
   jinja_hazards: JinjaHazard[]
   hidden_hazard_count: number
   cover_letter: CoverLetterInfo | null
@@ -221,6 +229,7 @@ export interface ModelsResponse {
  * the app; requests fired at mount would fail (proxy 500 / ECONNREFUSED) and
  * never be retried. Callers await this before the initial data loads.
  */
+// KNOB ui.api_health: cold-start health poll: total timeout, start delay, backoff cap
 export async function waitForApi(timeoutMs = 120_000): Promise<boolean> {
   const start = Date.now()
   let delay = 300
@@ -325,6 +334,8 @@ export function retryTailor(
   sessionId: string,
   outputId: string,
   timezone?: string,
+  additionalInstructions?: string,
+  finalInstructions?: string,
 ): Promise<TailorResponse> {
   return request('/retry', {
     method: 'POST',
@@ -333,6 +344,8 @@ export function retryTailor(
       session_id: sessionId,
       output_id: outputId,
       timezone: timezone ?? null,
+      additional_instructions: additionalInstructions ?? '',
+      final_instructions: finalInstructions ?? '',
     }),
   })
 }
@@ -358,6 +371,17 @@ export function updateSessionAcc(sessionId: string, acc: string): Promise<{ ok: 
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ acc }),
+  })
+}
+
+export function updateSessionAdditionalInstructions(
+  sessionId: string,
+  additionalInstructions: string,
+): Promise<{ ok: boolean }> {
+  return request(`/sessions/${sessionId}/additional-instructions`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ additional_instructions: additionalInstructions }),
   })
 }
 
@@ -396,6 +420,8 @@ export function generateCoverLetter(
   outputId: string,
   pages?: number | null,
   timezone?: string,
+  additionalInstructions?: string,
+  finalInstructions?: string,
 ): Promise<CoverLetterResponse> {
   return request('/cover-letter/generate', {
     method: 'POST',
@@ -405,6 +431,8 @@ export function generateCoverLetter(
       output_id: outputId,
       pages: pages ?? null,
       timezone: timezone ?? null,
+      additional_instructions: additionalInstructions ?? '',
+      final_instructions: finalInstructions ?? '',
     }),
   })
 }

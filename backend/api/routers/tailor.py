@@ -33,8 +33,10 @@ from backend.parsers_and_generators.brace_utils import (
 from backend.parsers_and_generators.file_type_docx import DOCXf
 from backend.parsers_and_generators.file_type_tex_j2 import J2f
 from backend.parsers_and_generators.file_type_txt_j2 import TXTf
+from backend.sensitive_scan import scrub_acc
 
 from ..locks import locked_endpoint
+from ..reserved_placeholders import RESERVED_SENSITIVE_KEYS
 from ..preview import render_preview_html
 from ..models import (
     ChangeLogEntry,
@@ -335,6 +337,7 @@ def _generate_template_files(session_id: str, session: dict, doc: str = "resume"
 
         for ph in sorted_phs:
             if fmt == "tex":
+                # KNOB-MIRROR delimiters: tokens written into generated templates (tex here; txt + docx just below)
                 token = "((( " + ph["key"] + " )))"
             else:
                 token = "{{ " + ph["key"] + " }}"
@@ -465,6 +468,7 @@ async def tailor(req: TailorRequest):
     handler_cls = _handler_class(fmt)
     full_resume = handler.get_resume_str()
 
+    # KNOB-MIRROR moddeg.default: fallback for an unknown moddeg value
     mod_deg = _MOD_DEG_MAP.get(req.moddeg, MOD_DEG.LOW)
     model = req.model or DEFAULT_MODEL
     if model not in MODELS:
@@ -476,7 +480,9 @@ async def tailor(req: TailorRequest):
         "mod_deg": mod_deg,
         "faux": req.faux,
         "job_posting": req.job_posting,
-        "acc": req.acc,
+        "acc": scrub_acc(
+            req.acc, sensitive_fields, where=req.session_id, skip=RESERVED_SENSITIVE_KEYS,
+        ),
     }
 
     baseline_fields: dict | None = None
@@ -499,6 +505,8 @@ async def tailor(req: TailorRequest):
             page_hint=page_hint,
             baseline_fields=baseline_fields,
             file_format=fmt,
+            additional_instructions=req.additional_instructions,
+            final_instructions=req.final_instructions,
         )
     except Exception as exc:
         # Provider quirks (e.g. Claude empty content → StopIteration) must not
@@ -510,14 +518,17 @@ async def tailor(req: TailorRequest):
     if fmt == "tex":
         mod_fields = _normalize_tex_values(mod_fields, fields)
     initial_changes: str = llm_resp.get("changes_made", "")
+    initial_summary: str = llm_resp.get("changes_summary", "")
     changes_log: list[ChangeLogEntry] = [
         ChangeLogEntry(
             stage="initial",
             label="Initial tailoring",
             text=initial_changes,
+            summary=initial_summary,
         )
     ]
     changes_made: str = initial_changes
+    changes_summary: str = initial_summary
 
     # Per-stage placeholder-value snapshots for diffing. ``fields`` here is the
     # pre-LLM "original" baseline; ``mod_fields`` is the initial tailoring.
@@ -615,6 +626,7 @@ async def tailor(req: TailorRequest):
             can_retry=False,
             retry_number=0,
             changes_made=changes_made or None,
+            changes_summary=changes_summary or None,
             changes_log=changes_log,
             render_error=render_error,
             stage_diffs=_build_stage_diffs(base_fields, stages),
@@ -658,12 +670,16 @@ async def tailor(req: TailorRequest):
                     last_page_fill_pct=pi["last_page_fill_pct"],
                     mbp_analysis=mbp,
                     model=model,
+                    additional_instructions=req.additional_instructions,
+                    final_instructions=req.final_instructions,
                 )
                 mod_fields = retry_resp["placeholders"]
                 if fmt == "tex":
                     mod_fields = _normalize_tex_values(mod_fields, fields)
                 retry_changes = retry_resp.get("changes_made", "")
+                retry_summary = retry_resp.get("changes_summary", "")
                 changes_made = retry_changes or changes_made
+                changes_summary = retry_summary or changes_summary
                 clean_ctx = build_context(mod_fields, sensitive_fields)
 
                 handler2 = _handler_for(fmt, template_path, out_dir)
@@ -692,6 +708,7 @@ async def tailor(req: TailorRequest):
                         stage="auto_retry",
                         label=_auto_retry_label,
                         text=retry_changes,
+                        summary=retry_summary,
                         page_count=pi2["page_count"] if pi2 else None,
                         target_pages=req.pages,
                     )
@@ -764,6 +781,7 @@ async def tailor(req: TailorRequest):
         can_retry=can_retry,
         retry_number=retry_number,
         changes_made=changes_made or None,
+        changes_summary=changes_summary or None,
         changes_log=changes_log,
         stage_downloads=stage_downloads,
         stage_diffs=stage_diffs,
@@ -821,7 +839,9 @@ async def retry(req: RetryRequest):
         "mod_deg": mod_deg,
         "faux": faux,
         "job_posting": job_posting,
-        "acc": acc,
+        "acc": scrub_acc(
+            acc, sensitive_fields, where=req.session_id, skip=RESERVED_SENSITIVE_KEYS,
+        ),
     }
 
     retry_fn = second_retry_fn(_handler_class(fmt))
@@ -833,6 +853,8 @@ async def retry(req: RetryRequest):
             last_page_fill_pct=fill,
             mbp_analysis=mbp,
             model=model,
+            additional_instructions=req.additional_instructions,
+            final_instructions=req.final_instructions,
         )
     except Exception as exc:
         print(f"LLM CALL FAILED [{req.session_id}] model={model} manual_retry: {exc}")
@@ -842,6 +864,7 @@ async def retry(req: RetryRequest):
     if is_tex:
         new_mod = _normalize_tex_values(new_mod, original_fields)
     changes_made_retry: str = llm_resp.get("changes_made", "")
+    changes_summary_retry: str = llm_resp.get("changes_summary", "")
     retry_number = prev_output["retry_number"] + 1
 
     # Carry forward the prior log and append this manual retry entry
@@ -897,6 +920,7 @@ async def retry(req: RetryRequest):
             stage="manual_retry",
             label=_manual_retry_label,
             text=changes_made_retry,
+            summary=changes_summary_retry,
             page_count=pi["page_count"] if pi else None,
             target_pages=pages,
         )
@@ -956,6 +980,7 @@ async def retry(req: RetryRequest):
         can_retry=can_retry,
         retry_number=retry_number,
         changes_made=changes_made_retry or None,
+        changes_summary=changes_summary_retry or None,
         changes_log=changes_log,
         stage_downloads=stage_downloads,
         stage_diffs=stage_diffs,

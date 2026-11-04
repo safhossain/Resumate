@@ -7,6 +7,7 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': {
+        // KNOB dev.ports: API port the UI proxies /api to; UI port is Vite's default 5173
         target: 'http://127.0.0.1:8000',
         changeOrigin: true,
       },

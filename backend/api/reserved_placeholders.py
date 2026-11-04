@@ -15,6 +15,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 # Keys that must remain sensitive and receive pipeline injection.
+# KNOB reserved.keys: keys forced to sensitive and filled locally at render time
 RESERVED_SENSITIVE_KEYS: frozenset[str] = frozenset({"date_0"})
 
 RESERVED_TRANSFORM_NOTES: dict[str, str] = {
@@ -56,6 +57,7 @@ def _now_in_zone(timezone_name: str | None) -> datetime:
     return datetime.now().astimezone()
 
 
+# KNOB reserved.date_format: how date_0 is written (e.g. 'July 7, 2026')
 def format_letter_date(timezone_name: str | None) -> str:
     """Format today's date as ``July 7, 2026`` in *timezone_name* (IANA)."""
     now = _now_in_zone(timezone_name)
@@ -68,5 +70,6 @@ def inject_reserved_sensitive_values(
     timezone: str | None = None,
 ) -> None:
     """Overwrite reserved keys in *sensitive* with computed values (in place)."""
+    # KNOB-MIRROR reserved.keys: per-key injection logic
     if "date_0" in sensitive:
         sensitive["date_0"] = format_letter_date(timezone)

@@ -21,6 +21,7 @@ class PlaceholderReorderRequest(BaseModel):
 _INVALID_CHARS = re.compile(r"[^a-z0-9_]")
 _MULTI_UNDER  = re.compile(r"_+")
 
+# KNOB placeholder.key_rules: allowed placeholder key characters (a-z, 0-9, _)
 def sanitize_key(raw: str) -> str:
     """Return a lowercase identifier: only a-z, 0-9, underscore; no leading/trailing underscores."""
     s = raw.lower()
@@ -41,6 +42,7 @@ _RE_LABELED = re.compile(r"^([^:]{1,40}):", re.I)   # "Frameworks: …"
 # YAKE extractor – instantiated once, thread-safe for reads
 try:
     import yake as _yake
+    # KNOB placeholder.autoname: auto-suggested key names: email/phone/url/label regexes above, YAKE settings here
     _YAKE = _yake.KeywordExtractor(lan="en", n=2, dedupLim=0.7, top=3, features=None)
 except Exception:
     _YAKE = None

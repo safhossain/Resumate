@@ -61,7 +61,7 @@ Terminal 2:
 > npm run dev --prefix frontend/resumate-webapp
 
 ### Option 2: CLI ONLY
-Default (uses all default flags; LLM default is `claude/sonnet-5`)
+Default (uses all default flags; LLM default is `claude/opus-5`)
 > python -m backend.main
 
 Help:
@@ -69,12 +69,12 @@ Help:
 
 #### LLM models
 Keys live in `backend/llm_integration/AI_API/api_scripts/api_gateway.py` (`MODELS`).
-CLI `-m` / `--model` and the webapp both default to `claude/sonnet-5` (`DEFAULT_MODEL` in `LLM_CALL.py`).
+CLI `-m` / `--model` and the webapp both default to `claude/opus-5` (`DEFAULT_MODEL` in `LLM_CALL.py`).
 
 | Key | Provider | Role |
 |---|---|---|
-| `claude/opus-5` | Anthropic | flagship |
-| `claude/sonnet-5` | Anthropic | medium (**default**) |
+| `claude/opus-5` | Anthropic | flagship (**default**) |
+| `claude/sonnet-5` | Anthropic | medium |
 | `claude/haiku-4.5` | Anthropic | light |
 | `openai/gpt-6-astra` | OpenAI | flagship |
 | `openai/gpt-5.6-terra` | OpenAI | medium |

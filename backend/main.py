@@ -10,6 +10,7 @@ import time
 from backend.constants import REMOVE_SENTINEL, TEMPLATE_MAP
 from backend.llm_integration.AI_API.api_scripts.contracts import LLM_I, MOD_DEG, LLM_O
 from backend.llm_integration.LLM_CALL import CALL, CALL_RAW, MODELS, DEFAULT_MODEL
+from backend.sensitive_scan import scrub_acc
 from backend.pipeline import (
     PAGE_LIMIT_HANDLERS,
     analyze_for,
@@ -26,6 +27,7 @@ from backend.parsers_and_generators.file_type_tex_j2 import J2f
 from backend.parsers_and_generators.file_type_docx import DOCXf
 from backend.parsers_and_generators.file_type_pdf import PDFf
 
+# KNOB cli.paths: CLI inputs/outputs: template dir, fields.json, postings, ACC, sensitive fields, outputs
 GATEWAY_DIR       = Path(__file__).resolve().parent
 PROJECT_ROOT      = GATEWAY_DIR.parent
 RESUME_NAME: str  = ""
@@ -36,6 +38,7 @@ PLACEHOLDERS_PATH = (GATEWAY_DIR / "fields.json").resolve()
 #PLACEHOLDERS_PATH = (GATEWAY_DIR / "fields_txt.json").resolve()
 #---
 POSTING_DIR       = (GATEWAY_DIR / "postings_new").resolve()
+# KNOB cli.default_posting: posting used when -p is omitted (looked up in backend/postings_new/)
 DEFAULT_POSTING   = "posting_1.txt"
 
 
@@ -75,6 +78,7 @@ ACC_PATH          = (GATEWAY_DIR / "resources" / "ACC.txt").resolve()
 SENSITIVE_PATH    = (GATEWAY_DIR / "sensitive_fields.json").resolve()
 OUTPUT_DIR        = (GATEWAY_DIR / "outputs").resolve()
 
+# KNOB-MIRROR template.cli: template suffix -> handler class
 HANDLERS: dict[tuple[str, ...], type[FileType]] = {
     (".tex", ".j2"): J2f,
     (".txt", ".j2"): TXTf,
@@ -146,7 +150,7 @@ def main(
         "mod_deg": mod_deg,
         "faux": faux,
         "job_posting": JOB_DESCRIPTION,
-        "acc": ACC,
+        "acc": scrub_acc(ACC, sensitive_fields, where="cli"),
     }
 
     if opcode != 1:
@@ -419,7 +423,7 @@ if __name__ == "__main__":
 
     _EXAMPLES = """\
 Examples:
-  # Default run (claude/sonnet-5, posting_1, low mod, no faux)
+  # Default run (claude/opus-5, posting_1, low mod, no faux)
   python -m backend.main
 
   # Claude, specific posting, render as .tex
@@ -483,6 +487,7 @@ Examples:
     # Resume template format flag
     parser.add_argument(
         "-f", "--format",
+        # KNOB cli.default_format: CLI -f default (doc)
         dest="template_format",
         choices=list(TEMPLATE_MAP),
         default="doc",
@@ -533,6 +538,7 @@ Examples:
         "--moddeg",
         dest="mod_deg",
         choices=[m.value for m in MOD_DEG],
+        # KNOB-MIRROR moddeg.default: CLI --moddeg default
         default=MOD_DEG.LOW.value,
         help=f"How aggressively to rewrite placeholders (default: {MOD_DEG.LOW.value})",
     )
@@ -540,6 +546,7 @@ Examples:
     # Faux mode flag
     parser.add_argument(
         "--faux",
+        # KNOB-MIRROR faux.default: CLI --faux default
         dest="faux",
         action="store_true",
         default=False,
@@ -584,6 +591,7 @@ Examples:
         llm_only = {
             "--model":   args.model   != DEFAULT_MODEL,
             "--output":  args.output_format != "json",
+            # KNOB-MIRROR moddeg.default: -n/--no conflict check compares against the CLI default
             "--moddeg":  args.mod_deg != MOD_DEG.LOW.value,
             "--faux":    args.faux,
             "--pages":   args.pages is not None,

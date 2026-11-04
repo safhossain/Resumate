@@ -24,6 +24,7 @@ if sys.stdout.encoding != "utf-8":
 from backend.constants import TEMPLATE_MAP
 from backend.parsers_and_generators.context_helpers import resolve_placeholders
 
+# KNOB-MIRROR cli.paths: debug tool keeps its own copy of the CLI paths
 GATEWAY_DIR = Path(__file__).resolve().parent
 PLACEHOLDERS_PATH = (GATEWAY_DIR / "fields.json").resolve()
 SENSITIVE_PATH = (GATEWAY_DIR / "sensitive_fields.json").resolve()

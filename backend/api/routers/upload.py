@@ -21,6 +21,7 @@ router = APIRouter()
 # or silently vanish from the output. Detected sequences are stored on the
 # session: the frontend red-highlights them and tailoring is blocked.
 
+# KNOB-MIRROR delimiters: upload hazard scan looks for these delimiters
 _JINJA_HAZARD_SEQS: dict[str, list[str]] = {
     "docx": ["{{", "}}", "{%", "%}", "{#", "#}"],
     "txt": ["{{", "}}", "{%", "%}", "{#", "#}"],
@@ -254,6 +255,7 @@ async def upload_file(file: UploadFile = File(...)):
     filename = file.filename or "upload"
     suffix = Path(filename).suffix.lower()
 
+    # KNOB formats.upload: file types the webapp accepts for resumes
     if suffix not in (".docx", ".txt", ".tex"):
         raise HTTPException(
             400,
