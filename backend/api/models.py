@@ -293,3 +293,8 @@ class RunStatusResponse(BaseModel):
     error: Optional[str] = None
     error_code: Optional[int] = None  # HTTP-style code of the failure (502 = LLM)
     late: bool = False  # cancel only: the run had already saved its result
+    # The run's thread has exited. A cancelled run keeps working until its
+    # next checkpoint (e.g. its in-flight LLM call returns), then settles.
+    settled: bool = False
+    # Cancelled runs only: LLM replies that arrived and were thrown away.
+    ignored_replies: int = 0

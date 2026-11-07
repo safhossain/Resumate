@@ -135,7 +135,27 @@ async function goHome() {
       {{ pipeline.error }}
     </p>
 
-    <div class="flex shrink-0 items-stretch gap-2">
+    <div class="relative flex shrink-0 items-stretch gap-2">
+      <!-- popup left of the mute button: a cancelled run's LLM reply came back
+           and was thrown away. Absolutely positioned so it never shifts the bar. -->
+      <Transition name="ignored-pop">
+        <button
+          v-if="pipeline.ignoredNotice"
+          :key="pipeline.ignoredNotice.key"
+          type="button"
+          role="status"
+          :title="pipeline.ignoredNotice.detail"
+          class="absolute right-full top-1/2 -translate-y-1/2 mr-2 flex items-center gap-1.5 whitespace-nowrap rounded-md border border-amber-700/50 bg-amber-950/90 px-2.5 py-1 text-[11px] text-amber-200 shadow-lg cursor-pointer hover:bg-amber-900/90"
+          @click="pipeline.dismissIgnoredNotice()"
+        >
+          <svg aria-hidden="true" class="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9" />
+            <path d="m5.7 5.7 12.6 12.6" />
+          </svg>
+          <span>{{ pipeline.ignoredNotice.text }}</span>
+        </button>
+      </Transition>
+
       <button
         type="button"
         aria-label="Mute completion sounds"
@@ -191,3 +211,17 @@ async function goHome() {
     </div>
   </header>
 </template>
+
+<style scoped>
+/* "cancelled reply ignored" popup: slide in from the mute button */
+.ignored-pop-enter-active,
+.ignored-pop-leave-active {
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+.ignored-pop-enter-from,
+.ignored-pop-leave-to {
+  opacity: 0;
+  /* x only: Tailwind 4's -translate-y-1/2 lives on the separate `translate` property */
+  transform: translateX(6px);
+}
+</style>

@@ -44,7 +44,7 @@ right area, and run `--check`. If you remove or rename one, do both sides.
 | Prompts | prompt.resume.system, prompt.resume.page, prompt.resume.retry, prompt.resume.tex, prompt.user_instructions, prompt.moddeg_guide, prompt.cover_letter |
 | Rewrite controls | moddeg.levels, moddeg.default, faux.default |
 | Page limit and retries | pages.default, retry.cover_letter.max |
-| Background runs | runs.max_live, ui.run_poll |
+| Background runs | runs.max_live, ui.run_poll, ui.ignored_reply_notice |
 | Layout analysis (MBP) | mbp.tiers, mbp.bullet_overhead, mbp.y_tolerance, mbp.match_threshold, mbp.skip_keys |
 | Rendering toolchain | render.libreoffice_timeout, render.pdflatex |
 | Templates and formats | template.cli, delimiters, sentinel.remove, sentinel.tex_macro, escape.latex, escape.xml, formats.upload |
@@ -229,6 +229,12 @@ answers 429. Each cancelled run lingers for at most one LLM call.
 ### ui.run_poll
 How often the UI polls `GET /runs/{id}` (750 ms) and how many failed polls in
 a row (10) make it give up and report the run as lost.
+
+### ui.ignored_reply_notice
+After a Cancel, the UI keeps checking the cancelled run (every 2 s, for up to
+15 min) until its thread exits. If an LLM reply arrived and was thrown away
+(`ignored_replies` > 0 on `GET /runs/{id}`), a popup to the left of the mute
+button says so for 8 s (click to dismiss).
 
 ## Layout analysis (MBP)
 

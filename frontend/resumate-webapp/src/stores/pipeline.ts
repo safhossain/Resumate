@@ -40,6 +40,27 @@ const ERROR_FLASH_MS = 8000
 const RUN_POLL_MS = 750
 const RUN_POLL_MAX_FAILURES = 10
 
+/** Cancelled runs are watched (slowly) until their thread exits, to report
+ * an LLM reply that arrived and was ignored. */
+// KNOB ui.ignored_reply_notice: watch interval / max watch time for cancelled runs, and how long the 'reply ignored' popup stays
+const CANCELLED_WATCH_MS = 2000
+const CANCELLED_WATCH_MAX_MS = 15 * 60 * 1000
+const IGNORED_NOTICE_MS = 8000
+
+const RUN_KIND_LABEL: Record<RunKind, string> = {
+  tailor: 'tailor',
+  retry: 'retry',
+  cover_letter: 'cover-letter',
+}
+
+/** Popup next to the mute button: a cancelled run's reply came back and was dropped. */
+export interface IgnoredReplyNotice {
+  /** Bumped per notice so the popup re-animates for back-to-back events. */
+  key: number
+  text: string
+  detail: string
+}
+
 /** A tailor / retry / cover-letter run the UI is currently following. */
 export interface ActiveRun {
   id: string
@@ -289,7 +310,9 @@ export const usePipelineStore = defineStore('pipeline', () => {
     }
     if (activeRun.value?.id !== pendingId) {
       // Cancelled (or session switched) while the start request was in flight.
-      void _sendCancel(started.run_id)
+      void _sendCancel(started.run_id).then((late) => {
+        if (!late) void _watchCancelled(started.run_id, kind)
+      })
       return { status: 'dropped' }
     }
     activeRun.value = { ...activeRun.value, id: started.run_id }
@@ -313,6 +336,55 @@ export const usePipelineStore = defineStore('pipeline', () => {
     return false
   }
 
+  /* ── "cancelled reply ignored" popup ──────────────────────────────── */
+  const ignoredNotice = ref<IgnoredReplyNotice | null>(null)
+  let _noticeTimer: ReturnType<typeof setTimeout> | null = null
+  let _noticeKey = 0
+
+  function dismissIgnoredNotice() {
+    if (_noticeTimer) clearTimeout(_noticeTimer)
+    _noticeTimer = null
+    ignoredNotice.value = null
+  }
+
+  function _showIgnoredNotice(kind: RunKind, replies: number, stage: string) {
+    const what = RUN_KIND_LABEL[kind]
+    ignoredNotice.value = {
+      key: ++_noticeKey,
+      text: replies > 1
+        ? `Cancelled ${what}: ${replies} LLM replies arrived and were ignored`
+        : `Cancelled ${what}: its LLM reply arrived and was ignored`,
+      detail:
+        `Last step before stopping: ${stage}. Nothing was saved; the provider ` +
+        'still bills the call. Click to dismiss.',
+    }
+    if (_noticeTimer) clearTimeout(_noticeTimer)
+    _noticeTimer = setTimeout(dismissIgnoredNotice, IGNORED_NOTICE_MS)
+  }
+
+  /** Keep an eye on a cancelled run until its thread exits (its in-flight
+   * LLM call returns), then report whether a reply was thrown away. Runs in
+   * the background, independent of the session currently open. */
+  async function _watchCancelled(runId: string, kind: RunKind) {
+    const deadline = Date.now() + CANCELLED_WATCH_MAX_MS
+    while (Date.now() < deadline) {
+      await sleep(CANCELLED_WATCH_MS)
+      let st
+      try {
+        st = await apiGetRun(runId)
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : String(e)
+        if (msg.startsWith('404')) return // server restarted: nothing to report
+        continue
+      }
+      if (!st.settled) continue
+      if (st.status === 'cancelled' && st.ignored_replies > 0) {
+        _showIgnoredNotice(kind, st.ignored_replies, st.stage)
+      }
+      return
+    }
+  }
+
   /** Cancel the followed run. The UI frees up at once; the server drops the
    * run's result when it comes back (credits already spent are not refunded). */
   async function cancelRun() {
@@ -321,6 +393,7 @@ export const usePipelineStore = defineStore('pipeline', () => {
     activeRun.value = null
     if (run.id.startsWith('pending-')) return // _run cancels it once the id arrives
     const late = await _sendCancel(run.id)
+    if (!late) void _watchCancelled(run.id, run.kind)
     if (late) {
       showFlash(
         'The run had already finished; its result was saved to the session ' +
@@ -503,6 +576,8 @@ export const usePipelineStore = defineStore('pipeline', () => {
     isRetrying,
     cancelRun,
     reattachRun,
+    ignoredNotice,
+    dismissIgnoredNotice,
     latestOutput,
     error,
     autoGenCl,

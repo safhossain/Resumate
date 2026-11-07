@@ -76,6 +76,12 @@ class RunRecord:
     error_code: Optional[int] = None
     thread_alive: bool = True
     cancel_event: threading.Event = field(default_factory=threading.Event)
+    # True between a checkpoint(llm=True) and the next checkpoint: the thread
+    # is waiting on a provider reply.
+    awaiting_llm: bool = False
+    # LLM replies this run received (counted at the checkpoint after the call).
+    # For a cancelled run, these are the replies that were thrown away.
+    llm_replies: int = 0
 
     def snapshot(self) -> dict:
         end = self.finished_at or time.time()
@@ -89,6 +95,8 @@ class RunRecord:
             "result": self.result,
             "error": self.error,
             "error_code": self.error_code,
+            "settled": not self.thread_alive,
+            "ignored_replies": self.llm_replies if self.status == "cancelled" else 0,
         }
 
 
@@ -117,12 +125,22 @@ class RunContext:
     def cancelled(self) -> bool:
         return self._rec.cancel_event.is_set()
 
-    def checkpoint(self, stage: str | None = None) -> None:
-        """Stop here if the run was cancelled; otherwise record *stage*."""
-        if self._rec.cancel_event.is_set():
+    def checkpoint(self, stage: str | None = None, *, llm: bool = False) -> None:
+        """Stop here if the run was cancelled; otherwise record *stage*.
+
+        Pass ``llm=True`` when the next step is an LLM call, so the checkpoint
+        after it can count the reply (and report it as ignored on cancel).
+        """
+        rec = self._rec
+        if rec.awaiting_llm:
+            # Reaching any checkpoint after an LLM step means its reply arrived.
+            rec.llm_replies += 1
+            rec.awaiting_llm = False
+        if rec.cancel_event.is_set():
             raise RunCancelled()
+        rec.awaiting_llm = llm
         if stage:
-            self._rec.stage = stage
+            rec.stage = stage
 
     def commit(self, persist: Callable[[], Any]) -> Any:
         """Run *persist* (the session writes) unless the run was cancelled.
@@ -222,7 +240,10 @@ def _worker(rec: RunRecord, fn: Callable[[RunContext], Any]) -> None:
                 rec.error_code = 500
                 _finish_locked(rec, "failed")
     except RunCancelled:
-        print(f"RUN CANCELLED [{rec.session_id}/{rec.run_id}] {rec.kind} stopped at: {rec.stage}")
+        print(
+            f"RUN CANCELLED [{rec.session_id}/{rec.run_id}] {rec.kind} stopped at: "
+            f"{rec.stage}; ignored LLM replies: {rec.llm_replies}"
+        )
     except Exception as exc:  # noqa: BLE001 - every failure becomes run state
         if isinstance(exc, HTTPException):
             message, code = str(exc.detail), exc.status_code

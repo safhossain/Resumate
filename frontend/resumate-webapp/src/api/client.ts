@@ -247,6 +247,11 @@ export interface RunStatusResponse<T = unknown> {
   error_code: number | null
   /** Cancel reply only: the run had already saved its result. */
   late: boolean
+  /** The run's thread has exited (a cancelled run settles once its
+   * in-flight step, e.g. an LLM call, returns). */
+  settled: boolean
+  /** Cancelled runs only: LLM replies that arrived and were thrown away. */
+  ignored_replies: number
 }
 
 /* ── API calls ──────────────────────────────────────────────────── */

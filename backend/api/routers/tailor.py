@@ -584,7 +584,7 @@ def _tailor_pipeline(
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
-    ctx.checkpoint(f"Calling {model}")
+    ctx.checkpoint(f"Calling {model}", llm=True)
     llm_resp = _llm_or_502(
         f"{req.session_id} model={model}", CALL,
         payload,
@@ -759,7 +759,7 @@ def _tailor_pipeline(
                 mbp = analyze_for(handler_cls, output_path, mod_fields)
                 retry_payload: LLM_I = {**payload, "placeholders": mod_fields}
                 retry_fn = first_retry_fn(handler_cls)
-                ctx.checkpoint(f"Page-fit retry: calling {model}")
+                ctx.checkpoint(f"Page-fit retry: calling {model}", llm=True)
                 retry_resp = _llm_or_502(
                     f"{req.session_id} model={model} auto_retry", retry_fn,
                     retry_payload,
@@ -967,7 +967,7 @@ def _retry_pipeline(
     }
 
     retry_fn = second_retry_fn(_handler_class(fmt))
-    ctx.checkpoint(f"Calling {model}")
+    ctx.checkpoint(f"Calling {model}", llm=True)
     llm_resp = _llm_or_502(
         f"{req.session_id} model={model} manual_retry", retry_fn,
         payload,

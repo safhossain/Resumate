@@ -361,7 +361,8 @@ def _generate_template_mode(
     while True:
         ctx.checkpoint(
             f"Calling {model}" if attempt == 0
-            else f"Page-fit retry #{attempt}: calling {model}"
+            else f"Page-fit retry #{attempt}: calling {model}",
+            llm=True,
         )
         # Same contract as /tailor: provider failures are a 502 with the
         # real message (and logged in full), not an opaque ASGI 500.
@@ -526,7 +527,7 @@ def _generate_freeform_mode(
         "acc": acc,
         "faux": faux,
     }
-    ctx.checkpoint(f"Calling {model}")
+    ctx.checkpoint(f"Calling {model}", llm=True)
     resp = _llm_or_502(
         f"CL {session_id} model={model} mode=freeform", CL_CALL_FREEFORM,
         payload, markers, model=model,
