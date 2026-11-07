@@ -138,6 +138,7 @@ export interface SessionSummary {
   placeholder_count: number
   created_at: string
   updated_at: string
+  starred: boolean
 }
 
 /** The cover-letter sub-document attached to a resume session.
@@ -193,6 +194,7 @@ export interface SessionDetail {
   original_filename: string
   created_at: string
   updated_at: string
+  starred: boolean
   rendered_html: string
   raw_text: string
   document_structure: DocumentElement[]
@@ -390,6 +392,14 @@ export function listSessions(): Promise<SessionSummary[]> {
 
 export function getSession(sessionId: string): Promise<SessionDetail> {
   return request(`/sessions/${sessionId}`)
+}
+
+export function updateSessionStarred(sessionId: string, starred: boolean): Promise<{ ok: boolean }> {
+  return request(`/sessions/${sessionId}/starred`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ starred }),
+  })
 }
 
 export function saveSession(sessionId: string, name?: string): Promise<{ ok: boolean }> {

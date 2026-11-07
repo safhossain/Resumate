@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
 from typing import Optional
 
 
@@ -169,6 +169,7 @@ class SessionSummary(BaseModel):
     placeholder_count: int
     created_at: str
     updated_at: str
+    starred: bool = False
 
 
 class CoverLetterInfo(BaseModel):
@@ -251,10 +252,15 @@ class SessionDetail(BaseModel):
     jinja_hazards: list[JinjaHazard] = []
     hidden_hazard_count: int = 0
     cover_letter: Optional[CoverLetterInfo] = None
+    starred: bool = False
 
 
 class SessionSaveRequest(BaseModel):
     name: Optional[str] = None
+
+
+class SessionStarUpdateRequest(BaseModel):
+    starred: StrictBool
 
 
 class ModelInfo(BaseModel):

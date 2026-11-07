@@ -9,6 +9,7 @@ from ..models import (
     JinjaHazard,
     SessionDetail,
     SessionSaveRequest,
+    SessionStarUpdateRequest,
     SessionSummary,
 )
 from .. import runs, session_store
@@ -40,6 +41,7 @@ def get_session(session_id: str):
         original_filename=data["original_filename"],
         created_at=data["created_at"],
         updated_at=data["updated_at"],
+        starred=data.get("starred", False),
         rendered_html=data["rendered_html"],
         raw_text=data.get("raw_text", ""),
         document_structure=[DocumentElement(**e) for e in data["document_structure"]],
@@ -68,6 +70,15 @@ def save_session(session_id: str, body: SessionSaveRequest):
     if body.name is not None:
         updates["name"] = body.name
     session_store.update_session(session_id, updates)
+    return {"ok": True}
+
+
+@router.patch("/sessions/{session_id}/starred")
+def update_session_starred(session_id: str, body: SessionStarUpdateRequest):
+    try:
+        session_store.set_starred(session_id, body.starred)
+    except FileNotFoundError:
+        raise HTTPException(404, "Session not found")
     return {"ok": True}
 
 

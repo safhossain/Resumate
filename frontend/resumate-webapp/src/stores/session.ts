@@ -18,12 +18,14 @@ import {
   resizePlaceholder as apiResizePh,
   listSessions as apiListSessions,
   getSession as apiGetSession,
+  updateSessionStarred as apiUpdateSessionStarred,
   deleteSession as apiDeleteSession,
   deleteAllSessions as apiDeleteAllSessions,
   uploadCoverLetter as apiUploadCl,
   removeCoverLetter as apiRemoveCl,
   waitForApi,
 } from '../api/client'
+import { showFlash } from '../utils/flash'
 
 // KNOB-MIRROR placeholder.key_rules: frontend copy used while typing a key
 export function sanitizeKey(raw: string): string {
@@ -65,6 +67,7 @@ export const useSessionStore = defineStore('session', () => {
   const hiddenHazardCount = ref(0)
   const isUploading = ref(false)
   const savedSessions = ref<SessionSummary[]>([])
+  const pendingSessionStars = ref(new Set<string>())
   /** True while waiting for the API and/or fetching the saved-sessions list. */
   const isLoadingSessions = ref(false)
   /** Set when the saved-sessions list could not be loaded (API down). */
@@ -191,6 +194,7 @@ export const useSessionStore = defineStore('session', () => {
       placeholders.value = {}
       coverLetter.value = null
       activeDoc.value = 'resume'
+      await loadSessions()
     } finally {
       isUploading.value = false
     }
@@ -342,6 +346,25 @@ export const useSessionStore = defineStore('session', () => {
     }
   }
 
+  async function toggleSessionStar(id: string) {
+    const entry = savedSessions.value.find((s) => s.session_id === id)
+    if (!entry || pendingSessionStars.value.has(id)) return
+
+    const starred = !entry.starred
+    pendingSessionStars.value.add(id)
+    try {
+      await apiUpdateSessionStarred(id, starred)
+      // Match the API order: stars first, then the existing session-ID order.
+      savedSessions.value = savedSessions.value
+        .map((s) => s.session_id === id ? { ...s, starred } : s)
+        .sort((a, b) => Number(b.starred) - Number(a.starred) || a.session_id.localeCompare(b.session_id))
+    } catch {
+      showFlash('Could not update the session star. Try again.', 'error')
+    } finally {
+      pendingSessionStars.value.delete(id)
+    }
+  }
+
   /**
    * App-start data load. Waits for the API to answer `/health` (uvicorn can
    * take a while to import the app on a cold start, long after Vite is up),
@@ -424,6 +447,7 @@ export const useSessionStore = defineStore('session', () => {
     hiddenHazardCount,
     isUploading,
     savedSessions,
+    pendingSessionStars,
     isLoadingSessions,
     sessionsError,
     hasSession,
@@ -465,6 +489,7 @@ export const useSessionStore = defineStore('session', () => {
     bootstrap,
     loadSessions,
     loadSession,
+    toggleSessionStar,
     removeSession,
     removeAllSessions,
   }

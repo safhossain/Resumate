@@ -53,6 +53,8 @@ UI:     http://localhost:5173
 
 The UI comes up before the API on a cold start; it polls `/api/health` and shows "Loading sessions…" until the backend has finished importing, then loads models + saved sessions automatically.
 
+Click the star next to a saved session to pin it above unstarred sessions. A filled star marks a pinned session, and clicking it again removes the star. Stars are saved across reloads. Use the up arrow in the upload box's top-right corner to collapse it and the saved-session list together. The compact **Upload · Saved sessions** row has a down arrow to bring both back. The panel starts expanded every time the app opens.
+
 Tailoring, page-limit retries and cover-letter generation run in the background, so you can keep editing placeholders while they work. While a run is going, its button turns into a red **Cancel** with the elapsed time. Cancelling frees the UI right away; the request already sent to the LLM still finishes (and is billed), but its result is thrown away. When that late reply arrives, a short popup next to the mute button says it was ignored. A run always uses your placeholders as they were when you clicked, so edits made meanwhile apply to the next run. If you reload the page or switch sessions mid-run, the run keeps going and the app picks it back up when you reopen that session.
 
 The webapp plays the iPhone sound when a resume is ready, including after a manual retry, and the Samsung sound when a cover letter is ready.

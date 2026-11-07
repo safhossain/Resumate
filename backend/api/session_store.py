@@ -65,8 +65,9 @@ def _load(session_id: str) -> dict:
 
 
 @_locked
-def _save(session_id: str, data: dict) -> None:
-    data["updated_at"] = datetime.now(timezone.utc).isoformat()
+def _save(session_id: str, data: dict, *, touch_updated_at: bool = True) -> None:
+    if touch_updated_at:
+        data["updated_at"] = datetime.now(timezone.utc).isoformat()
     path = _session_file(session_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:6]}.tmp")
@@ -128,6 +129,13 @@ def update_session(session_id: str, updates: dict) -> dict:
     data.update(updates)
     _save(session_id, data)
     return data
+
+
+@_locked
+def set_starred(session_id: str, starred: bool) -> None:
+    data = _load(session_id)
+    data["starred"] = starred
+    _save(session_id, data, touch_updated_at=False)
 
 
 @_locked
@@ -416,8 +424,10 @@ def list_sessions() -> list[dict]:
                 "placeholder_count": len(data.get("placeholders", {})),
                 "created_at": data["created_at"],
                 "updated_at": data["updated_at"],
+                "starred": data.get("starred", False),
             }
         )
+    sessions.sort(key=lambda session: not session["starred"])
     return sessions
 
 
