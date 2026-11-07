@@ -35,7 +35,6 @@ from backend.llm_integration.LLM_CALL import DEFAULT_MODEL, MODELS
 from backend.pipeline import build_context, build_run_meta, page_info_for
 from backend.sensitive_scan import scrub_acc
 
-from ..locks import active_run_kind, locked_endpoint
 from ..reserved_placeholders import RESERVED_SENSITIVE_KEYS
 from ..models import (
     ChangeLogEntry,
@@ -43,18 +42,22 @@ from ..models import (
     CoverLetterInfo,
     CoverLetterResponse,
     CoverLetterUploadResponse,
+    RunStartResponse,
     PageInfoResponse,
     TableActionLogEntry,
 )
 from ..preview import render_preview_html
-from .. import session_store, table_actions
+from .. import runs, session_store, table_actions
 from .tailor import (
     _build_stage_diffs,
-    _generate_template_files,
     _handler_class,
     _handler_for,
+    _llm_or_502,
     _normalize_tex_values,
+    _session_or_404,
     _split_placeholder_dicts,
+    snapshot_template,
+    start_snapshot_run,
 )
 from .upload import _count_hidden_hazards, _process_docx, _process_lines, find_jinja_hazards
 
@@ -68,20 +71,19 @@ _MAX_AUTO_RETRIES = 2
 # ── upload / remove ─────────────────────────────────────────────────
 
 
-@router.post("/cover-letter/upload", response_model=CoverLetterUploadResponse)
-async def upload_cover_letter(session_id: str = Form(...), file: UploadFile = File(...)):
-    try:
-        session = session_store.get_session(session_id)
-    except FileNotFoundError:
-        raise HTTPException(404, "Session not found")
-
-    busy = active_run_kind(session_id)
-    if busy is not None:
+def _reject_if_cl_run_active(session_id: str) -> None:
+    if runs.active_kind(session_id) == "cover_letter":
         raise HTTPException(
             409,
-            f"A {'resume tailoring' if busy == 'resume' else 'cover-letter generation'} run "
-            "is already in progress for this session. Wait for it to finish.",
+            "A cover-letter generation run is in progress for this session. "
+            "Cancel it or wait for it to finish.",
         )
+
+
+@router.post("/cover-letter/upload", response_model=CoverLetterUploadResponse)
+def upload_cover_letter(session_id: str = Form(...), file: UploadFile = File(...)):
+    session = _session_or_404(session_id)
+    _reject_if_cl_run_active(session_id)
 
     # Replace: wipe prior CL files/outputs before writing the new original (handles
     # format changes e.g. docx → tex leaving stale cl_original.docx behind).
@@ -99,7 +101,7 @@ async def upload_cover_letter(session_id: str = Form(...), file: UploadFile = Fi
 
     sdir = session_store.SESSIONS_DIR / session_id
     original_path = sdir / f"cl_original{suffix}"
-    content = await file.read()
+    content = file.file.read()
     with open(original_path, "wb") as f:
         f.write(content)
 
@@ -145,11 +147,9 @@ async def upload_cover_letter(session_id: str = Form(...), file: UploadFile = Fi
 
 
 @router.delete("/cover-letter/{session_id}")
-async def remove_cover_letter(session_id: str):
-    try:
-        session_store.get_session(session_id)
-    except FileNotFoundError:
-        raise HTTPException(404, "Session not found")
+def remove_cover_letter(session_id: str):
+    _session_or_404(session_id)
+    _reject_if_cl_run_active(session_id)
     session_store.remove_cover_letter(session_id)
     return {"ok": True}
 
@@ -171,12 +171,19 @@ def _masked_resume_text(session_id: str, session: dict, resume_output: dict) -> 
     content but never a sensitive value.
     """
     fmt = session["file_format"]
-    template_path = session_store.template_file_path(session_id)
+    # Outputs made by runs carry the template + placeholders they were built
+    # from; older outputs fall back to the session's (possibly newer) ones.
+    snap_template = resume_output.get("template_path")
+    if snap_template and Path(snap_template).exists():
+        template_path = Path(snap_template)
+    else:
+        template_path = session_store.template_file_path(session_id)
+    placeholders = resume_output.get("placeholders_snapshot") or session["placeholders"]
     handler = _handler_for(fmt, template_path, session_store.output_dir(session_id))
     text = handler.get_resume_str()
 
     mod_fields = resume_output.get("mod_fields") or {}
-    for key, ph in session["placeholders"].items():
+    for key, ph in placeholders.items():
         if ph["type"] == "tailor":
             value = mod_fields.get(key, ph["selected_text"])
             if value == REMOVE_SENTINEL:
@@ -222,13 +229,11 @@ def _txt_preview(text: str) -> str:
 # ── generate ────────────────────────────────────────────────────────
 
 
-@router.post("/cover-letter/generate", response_model=CoverLetterResponse)
-@locked_endpoint("cover_letter")
-async def generate_cover_letter(req: CoverLetterGenerateRequest):
-    try:
-        session = session_store.get_session(req.session_id)
-    except FileNotFoundError:
-        raise HTTPException(404, "Session not found")
+@router.post("/cover-letter/generate", response_model=RunStartResponse, status_code=202)
+def generate_cover_letter(req: CoverLetterGenerateRequest):
+    """Start a cover-letter run. Poll ``GET /runs/{run_id}`` for the
+    ``CoverLetterResponse``; cancel with ``POST /runs/{run_id}/cancel``."""
+    session = _session_or_404(req.session_id)
 
     resume_output = _resume_output_or_400(req.session_id, req.output_id)
 
@@ -251,21 +256,56 @@ async def generate_cover_letter(req: CoverLetterGenerateRequest):
         _, cl_sensitive = _split_placeholder_dicts(cl["placeholders"], timezone=req.timezone)
         scan_values += list(cl_sensitive.items())
     acc = scrub_acc(acc, scan_values, where=req.session_id, skip=RESERVED_SENSITIVE_KEYS)
-    if cl and cl.get("uploaded"):
-        return _generate_template_mode(
-            req, session, cl, model=model, faux=faux,
+
+    def prepare(workdir: Path):
+        if cl and cl.get("uploaded"):
+            _reject_cl_hazards(cl)
+            template_path = snapshot_template(req.session_id, cl, "cover_letter", workdir)
+            return lambda ctx: _generate_template_mode(
+                ctx, req, cl, template_path, model=model, faux=faux,
+                job_posting=job_posting, acc=acc, masked_resume=masked_resume,
+            )
+        resume_phs = resume_output.get("placeholders_snapshot") or session["placeholders"]
+        return lambda ctx: _generate_freeform_mode(
+            ctx, req, resume_phs, model=model, faux=faux,
             job_posting=job_posting, acc=acc, masked_resume=masked_resume,
         )
-    return _generate_freeform_mode(
-        req, session, model=model, faux=faux,
-        job_posting=job_posting, acc=acc, masked_resume=masked_resume,
-    )
+
+    return start_snapshot_run(req.session_id, "cover_letter", prepare)
+
+
+def _commit_cl_output(session_id: str, output_info: dict, *, freeform: bool) -> None:
+    with session_store.session_lock(session_id):
+        live = session_store.get_session(session_id)
+        if not live.get("cover_letter"):
+            if not freeform:
+                raise HTTPException(
+                    409, "The cover letter was removed during generation; result discarded.",
+                )
+            # Freeform: create a slot to hold outputs (no source document).
+            session_store.set_cover_letter(session_id, {
+                "uploaded": False,
+                "file_format": "txt",
+                "original_filename": None,
+                "rendered_html": "",
+                "raw_text": "",
+                "document_structure": [],
+                "placeholders": {},
+                "template_generated": False,
+                "outputs": [],
+                "jinja_hazards": [],
+                "hidden_hazard_count": 0,
+                "tex_pdf_url": None,
+                "stale": False,
+            })
+        session_store.add_cl_output(session_id, output_info)
 
 
 def _generate_template_mode(
+    ctx: runs.RunContext,
     req: CoverLetterGenerateRequest,
-    session: dict,
     cl: dict,
+    template_path: Path,
     *,
     model: str,
     faux: bool,
@@ -273,15 +313,8 @@ def _generate_template_mode(
     acc: str,
     masked_resume: str,
 ) -> CoverLetterResponse:
-    _reject_cl_hazards(cl)
-
     fmt = cl["file_format"]
-    session_id = req.session_id
-
-    if not cl.get("template_generated"):
-        _generate_template_files(session_id, session, doc="cover_letter")
-    template_path = session_store.template_file_path(session_id, doc="cover_letter")
-    out_dir = session_store.cl_output_dir(session_id)
+    out_dir = ctx.workdir
 
     fields, sensitive_fields = _split_placeholder_dicts(
         cl["placeholders"], timezone=req.timezone,
@@ -326,18 +359,20 @@ def _generate_template_mode(
     attempt = 0
     retry_info: dict | None = None
     while True:
-        try:
-            resp = CL_CALL_TEMPLATE(
-                payload, model=model, page_hint=pages,
-                table_state=pre_state, retry_info=retry_info,
-                additional_instructions=req.additional_instructions,
-                final_instructions=req.final_instructions,
-            )
-        except Exception as exc:
-            # Same contract as /tailor: provider failures are a 502 with the
-            # real message (and logged in full), not an opaque ASGI 500.
-            print(f"CL LLM CALL FAILED [{req.session_id}] model={model} attempt={attempt}: {exc}")
-            raise HTTPException(502, f"LLM call failed: {exc}") from exc
+        ctx.checkpoint(
+            f"Calling {model}" if attempt == 0
+            else f"Page-fit retry #{attempt}: calling {model}"
+        )
+        # Same contract as /tailor: provider failures are a 502 with the
+        # real message (and logged in full), not an opaque ASGI 500.
+        resp = _llm_or_502(
+            f"CL {req.session_id} model={model} attempt={attempt}", CL_CALL_TEMPLATE,
+            payload, model=model, page_hint=pages,
+            table_state=pre_state, retry_info=retry_info,
+            additional_instructions=req.additional_instructions,
+            final_instructions=req.final_instructions,
+        )
+        ctx.checkpoint("Rendering")
         mod_fields = resp.get("placeholders") or {}
         # Guard: only accept known keys, fill any the LLM dropped.
         mod_fields = {k: mod_fields.get(k, v) for k, v in fields.items()}
@@ -390,6 +425,7 @@ def _generate_template_mode(
 
         if not pages:
             break
+        ctx.checkpoint("Checking page count")
         pi = page_info_for(_handler_class(fmt), output_path)
         if pi is None:
             break
@@ -417,6 +453,7 @@ def _generate_template_mode(
         # Feed the LLM its own previous values so it trims from there.
         payload = {**payload, "placeholders": mod_fields}
 
+    ctx.checkpoint("Building preview")
     preview_html = render_preview_html(output_path, fmt)
 
     output_info = {
@@ -424,6 +461,8 @@ def _generate_template_mode(
         "created_at": datetime.now(timezone.utc).isoformat(),
         "kind": "cover_letter",
         "mode": "template",
+        "run_id": ctx.run_id,
+        "run_dir": str(out_dir),
         "file_format": fmt,
         "file_path": str(output_path),
         "based_on_output_id": req.output_id,
@@ -438,7 +477,7 @@ def _generate_template_mode(
         "base_fields": base_fields,
         "stages": stages,
     }
-    session_store.add_cl_output(req.session_id, output_info)
+    ctx.commit(lambda: _commit_cl_output(req.session_id, output_info, freeform=False))
 
     return CoverLetterResponse(
         output_id=output_id,
@@ -459,8 +498,9 @@ def _generate_template_mode(
 
 
 def _generate_freeform_mode(
+    ctx: runs.RunContext,
     req: CoverLetterGenerateRequest,
-    session: dict,
+    resume_placeholders: dict,
     *,
     model: str,
     faux: bool,
@@ -476,7 +516,7 @@ def _generate_freeform_mode(
     session_id = req.session_id
 
     sensitive_phs = {
-        k: ph for k, ph in session["placeholders"].items() if ph["type"] == "sensitive"
+        k: ph for k, ph in resume_placeholders.items() if ph["type"] == "sensitive"
     }
     markers = [_marker_for(k) for k in sensitive_phs]
 
@@ -486,15 +526,14 @@ def _generate_freeform_mode(
         "acc": acc,
         "faux": faux,
     }
-    try:
-        resp = CL_CALL_FREEFORM(
-            payload, markers, model=model,
-            additional_instructions=req.additional_instructions,
-            final_instructions=req.final_instructions,
-        )
-    except Exception as exc:
-        print(f"CL LLM CALL FAILED [{session_id}] model={model} mode=freeform: {exc}")
-        raise HTTPException(502, f"LLM call failed: {exc}") from exc
+    ctx.checkpoint(f"Calling {model}")
+    resp = _llm_or_502(
+        f"CL {session_id} model={model} mode=freeform", CL_CALL_FREEFORM,
+        payload, markers, model=model,
+        additional_instructions=req.additional_instructions,
+        final_instructions=req.final_instructions,
+    )
+    ctx.checkpoint("Writing the letter")
     letter = resp.get("cover_letter_text") or ""
     if not letter.strip():
         raise HTTPException(502, "LLM returned an empty cover letter")
@@ -504,8 +543,7 @@ def _generate_freeform_mode(
         value = ph.get("value") or ph["selected_text"]
         letter = letter.replace(_marker_for(key), value)
 
-    out_dir = session_store.cl_output_dir(session_id)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = ctx.workdir
     run_ts = int(time.time())
     output_id = uuid.uuid4().hex[:8]
     model_tag = model.replace("/", "-")
@@ -521,29 +559,13 @@ def _generate_freeform_mode(
         )
     ]
 
-    # Ensure a cover_letter slot exists to hold outputs (freeform: no source doc).
-    if not session.get("cover_letter"):
-        session_store.set_cover_letter(session_id, {
-            "uploaded": False,
-            "file_format": "txt",
-            "original_filename": None,
-            "rendered_html": "",
-            "raw_text": "",
-            "document_structure": [],
-            "placeholders": {},
-            "template_generated": False,
-            "outputs": [],
-            "jinja_hazards": [],
-            "hidden_hazard_count": 0,
-            "tex_pdf_url": None,
-            "stale": False,
-        })
-
     output_info = {
         "output_id": output_id,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "kind": "cover_letter",
         "mode": "freeform",
+        "run_id": ctx.run_id,
+        "run_dir": str(out_dir),
         "file_format": "txt",
         "file_path": str(output_path),
         "based_on_output_id": req.output_id,
@@ -558,7 +580,7 @@ def _generate_freeform_mode(
         "base_fields": {},
         "stages": [],
     }
-    session_store.add_cl_output(session_id, output_info)
+    ctx.commit(lambda: _commit_cl_output(session_id, output_info, freeform=True))
 
     return CoverLetterResponse(
         output_id=output_id,

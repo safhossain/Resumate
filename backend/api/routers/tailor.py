@@ -9,7 +9,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from fastapi import APIRouter, HTTPException
 
@@ -35,7 +35,6 @@ from backend.parsers_and_generators.file_type_tex_j2 import J2f
 from backend.parsers_and_generators.file_type_txt_j2 import TXTf
 from backend.sensitive_scan import scrub_acc
 
-from ..locks import locked_endpoint
 from ..reserved_placeholders import RESERVED_SENSITIVE_KEYS
 from ..preview import render_preview_html
 from ..models import (
@@ -47,12 +46,13 @@ from ..models import (
     ModelsResponse,
     PageInfoResponse,
     RetryRequest,
+    RunStartResponse,
     StageDiff,
     StageDownload,
     TailorRequest,
     TailorResponse,
 )
-from .. import session_store
+from .. import runs, session_store
 
 router = APIRouter()
 
@@ -317,17 +317,17 @@ def _verify_no_sensitive_leak(doc_view: dict, template_path: Path) -> None:
         )
 
 
-def _generate_template_files(session_id: str, session: dict, doc: str = "resume") -> None:
-    """Insert placeholder tokens into a copy of the original document.
+def write_template(view: dict, original: Path, template: Path) -> None:
+    """Insert placeholder tokens from *view* into a copy of *original* at *template*.
 
-    Doc-agnostic: works on the resume (session root) or the ``cover_letter``
+    Doc-agnostic: *view* is the resume (session root) or the ``cover_letter``
     sub-document, which share the same offset contract and placeholder model.
+    Pure with respect to the session: it never touches ``session.json``, so
+    runs can write their own snapshot template into their run folder.
     """
-    view = session if doc == "resume" else session["cover_letter"]
     fmt = view["file_format"]
-    original = session_store.original_file_path(session_id, doc)
-    template = session_store.template_file_path(session_id, doc)
     phs = view["placeholders"]
+    template.parent.mkdir(parents=True, exist_ok=True)
 
     sorted_phs = sorted(phs.values(), key=lambda p: p["start_offset"], reverse=True)
 
@@ -403,18 +403,94 @@ def _generate_template_files(session_id: str, session: dict, doc: str = "resume"
 
     _verify_no_sensitive_leak(view, template)
 
+
+def _generate_template_files(session_id: str, session: dict, doc: str = "resume") -> None:
+    """Write the session-level template (``/generate-template`` preview only).
+
+    Runs never use this file: each run snapshots its own template into its
+    run folder (``snapshot_template``) so later edits can't race with it.
+    """
+    view = session if doc == "resume" else session["cover_letter"]
+    write_template(
+        view,
+        session_store.original_file_path(session_id, doc),
+        session_store.template_file_path(session_id, doc),
+    )
     if doc == "resume":
         session_store.update_session(session_id, {"template_generated": True})
     else:
         session_store.update_cover_letter(session_id, {"template_generated": True})
 
 
-@router.post("/generate-template", response_model=GenerateTemplateResponse)
-async def generate_template(body: GenerateTemplateRequest):
+def snapshot_template(session_id: str, view: dict, doc: str, workdir: Path) -> Path:
+    """Generate *view*'s template into a run's *workdir*; return its path.
+
+    The file keeps the session template's name (``template.docx``,
+    ``cl_template.tex.j2``, ...) so output filenames are unchanged.
+    """
+    name = session_store.template_file_path(session_id, doc).name
+    template = workdir / name
+    write_template(view, session_store.original_file_path(session_id, doc), template)
+    return template
+
+
+def _session_or_404(session_id: str) -> dict:
     try:
-        session = session_store.get_session(body.session_id)
+        return session_store.get_session(session_id)
     except FileNotFoundError:
         raise HTTPException(404, "Session not found")
+
+
+def start_snapshot_run(
+    session_id: str,
+    kind: str,
+    prepare: Callable[[Path], Callable[[runs.RunContext], object]],
+) -> RunStartResponse:
+    """Shared start sequence for every run endpoint.
+
+    *prepare(workdir)* does the fast, synchronous part (template snapshot,
+    validation that should fail with an immediate 4xx) and returns the
+    pipeline function the background thread will run.
+    """
+    runs.ensure_idle(session_id)
+    run_id = runs.new_run_id()
+    workdir = session_store.run_dir(session_id, run_id)
+    try:
+        pipeline_fn = prepare(workdir)
+        rec = runs.start_run(session_id, kind, pipeline_fn, run_id=run_id, workdir=workdir)
+    except BaseException:
+        shutil.rmtree(workdir, ignore_errors=True)
+        raise
+    return RunStartResponse(run_id=rec.run_id, kind=rec.kind, status=rec.status)
+
+
+def _commit_resume_output(session_id: str, output_info: dict) -> None:
+    """Persist a resume output; any existing cover letter is now stale."""
+    with session_store.session_lock(session_id):
+        session_store.add_output(session_id, output_info)
+        session_store.mark_cover_letter_stale(session_id)
+
+
+def _llm_or_502(label: str, fn, *args, **kwargs):
+    """Call an LLM function; provider failures become a 502 with the real
+    message (logged in full: the UI toast is width-clipped)."""
+    try:
+        return fn(*args, **kwargs)
+    except Exception as exc:
+        print(f"LLM CALL FAILED [{label}]: {exc}")
+        raise HTTPException(502, f"LLM call failed: {exc}") from exc
+
+
+def _render_or_500(handler, ctx_values: dict, metadata: dict, what: str) -> Path:
+    try:
+        return handler.post_llm_process(ctx_values, metadata=metadata)
+    except RuntimeError as exc:
+        raise HTTPException(500, f"Render failed ({what}): {exc}") from exc
+
+
+@router.post("/generate-template", response_model=GenerateTemplateResponse)
+def generate_template(body: GenerateTemplateRequest):
+    session = _session_or_404(body.session_id)
 
     if not session["placeholders"]:
         raise HTTPException(400, "No placeholders defined — mark regions first")
@@ -440,29 +516,41 @@ async def generate_template(body: GenerateTemplateRequest):
 # ── tailor ──────────────────────────────────────────────────────────
 
 
-@router.post("/tailor", response_model=TailorResponse)
-@locked_endpoint("resume")
-async def tailor(req: TailorRequest):
-    try:
-        session = session_store.get_session(req.session_id)
-    except FileNotFoundError:
-        raise HTTPException(404, "Session not found")
-
+@router.post("/tailor", response_model=RunStartResponse, status_code=202)
+def tailor(req: TailorRequest):
+    """Start a resume tailoring run. Poll ``GET /runs/{run_id}`` for the
+    ``TailorResponse``; cancel with ``POST /runs/{run_id}/cancel``."""
+    session = _session_or_404(req.session_id)
     if not session["placeholders"]:
         raise HTTPException(400, "No placeholders defined")
-
     _reject_if_jinja_hazards(session)
 
-    if not session["template_generated"]:
-        _generate_template_files(req.session_id, session)
-        session = session_store.get_session(req.session_id)
+    model = req.model or DEFAULT_MODEL
+    if model not in MODELS:
+        raise HTTPException(400, f"Unknown model: {model}")
 
+    def prepare(workdir: Path):
+        # The session dict loaded above IS the snapshot: placeholders, format
+        # and structure as of this click. Later edits only affect later runs.
+        template_path = snapshot_template(req.session_id, session, "resume", workdir)
+        return lambda ctx: _tailor_pipeline(ctx, req, session, template_path, model)
+
+    return start_snapshot_run(req.session_id, "tailor", prepare)
+
+
+def _tailor_pipeline(
+    ctx: runs.RunContext,
+    req: TailorRequest,
+    session: dict,
+    template_path: Path,
+    model: str,
+) -> TailorResponse:
     fmt = session["file_format"]
-    template_path = session_store.template_file_path(req.session_id)
-    out_dir = session_store.output_dir(req.session_id)
+    out_dir = ctx.workdir
+    placeholders_snapshot = session["placeholders"]
 
     fields, sensitive_fields = _split_placeholder_dicts(
-        session["placeholders"], timezone=req.timezone,
+        placeholders_snapshot, timezone=req.timezone,
     )
     handler = _handler_for(fmt, template_path, out_dir)
     handler_cls = _handler_class(fmt)
@@ -470,9 +558,6 @@ async def tailor(req: TailorRequest):
 
     # KNOB-MIRROR moddeg.default: fallback for an unknown moddeg value
     mod_deg = _MOD_DEG_MAP.get(req.moddeg, MOD_DEG.LOW)
-    model = req.model or DEFAULT_MODEL
-    if model not in MODELS:
-        raise HTTPException(400, f"Unknown model: {model}")
 
     payload: LLM_I = {
         "full_resume": full_resume,
@@ -488,6 +573,7 @@ async def tailor(req: TailorRequest):
     baseline_fields: dict | None = None
     page_hint: int | None = None
     if req.pages and handler_cls in PAGE_LIMIT_HANDLERS:
+        ctx.checkpoint("Measuring the original layout")
         page_hint = req.pages
         pre_ctx = build_context(fields, sensitive_fields)
         tmp_dir = Path(tempfile.mkdtemp(prefix="resumate_pre_"))
@@ -498,22 +584,19 @@ async def tailor(req: TailorRequest):
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
-    try:
-        llm_resp = CALL(
-            payload,
-            model=model,
-            page_hint=page_hint,
-            baseline_fields=baseline_fields,
-            file_format=fmt,
-            additional_instructions=req.additional_instructions,
-            final_instructions=req.final_instructions,
-        )
-    except Exception as exc:
-        # Provider quirks (e.g. Claude empty content → StopIteration) must not
-        # become opaque ASGI 500s with no UI message. Log the full text too:
-        # the UI toast is width-clipped and uvicorn only prints the status line.
-        print(f"LLM CALL FAILED [{req.session_id}] model={model}: {exc}")
-        raise HTTPException(502, f"LLM call failed: {exc}") from exc
+    ctx.checkpoint(f"Calling {model}")
+    llm_resp = _llm_or_502(
+        f"{req.session_id} model={model}", CALL,
+        payload,
+        model=model,
+        page_hint=page_hint,
+        baseline_fields=baseline_fields,
+        file_format=fmt,
+        additional_instructions=req.additional_instructions,
+        final_instructions=req.final_instructions,
+    )
+    # A reply that arrives after Cancel stops here: nothing is rendered or saved.
+    ctx.checkpoint("Rendering")
     mod_fields = llm_resp["placeholders"]
     if fmt == "tex":
         mod_fields = _normalize_tex_values(mod_fields, fields)
@@ -543,21 +626,31 @@ async def tailor(req: TailorRequest):
         model=model, posting="web", mod_deg_value=mod_deg.value,
         faux=req.faux, timestamp=run_ts,
     )
+    # Ties the output to its run folder + the exact template/placeholders it
+    # was made from (retries and cover letters reuse them, not the live session).
+    run_fields = {
+        "run_id": ctx.run_id,
+        "run_dir": str(out_dir),
+        "template_path": str(template_path),
+        "placeholders_snapshot": placeholders_snapshot,
+    }
 
     clean_ctx = build_context(mod_fields, sensitive_fields)
     render_error: str | None = None
     try:
         output_path = handler.post_llm_process(clean_ctx, metadata=run_meta)
     except RuntimeError as exc:
+        ctx.checkpoint()
         render_error = str(exc)
         # Return partial response: LLM succeeded but render failed.
         # Build a .tex source preview so the user still sees the output.
         tex_source_preview = ""
         candidates: list = []
         try:
-            # The rendered .tex was written before gen_pdf was called; find it.
+            # The rendered .tex was written before gen_pdf was called; find it
+            # (this run's folder holds only this run's files).
             candidates = sorted(
-                (session_store.output_dir(req.session_id)).glob("*.tex"),
+                out_dir.glob("*.tex"),
                 key=lambda p: p.stat().st_mtime,
                 reverse=True,
             )
@@ -615,8 +708,9 @@ async def tailor(req: TailorRequest):
             "render_error": render_error,
             "base_fields": base_fields,
             "stages": stages,
+            **run_fields,
         }
-        session_store.add_output(req.session_id, output_info)
+        ctx.commit(lambda: session_store.add_output(req.session_id, output_info))
 
         return TailorResponse(
             output_id=output_id,
@@ -648,6 +742,7 @@ async def tailor(req: TailorRequest):
     initial_output_path: Path | None = output_path
 
     if req.pages and handler_cls in PAGE_LIMIT_HANDLERS:
+        ctx.checkpoint("Checking page count")
         pi = _check_pages(output_path, fmt)
 
         if pi:
@@ -660,10 +755,13 @@ async def tailor(req: TailorRequest):
             )
 
             if not within:
+                ctx.checkpoint("Analyzing layout for the page-fit retry")
                 mbp = analyze_for(handler_cls, output_path, mod_fields)
                 retry_payload: LLM_I = {**payload, "placeholders": mod_fields}
                 retry_fn = first_retry_fn(handler_cls)
-                retry_resp = retry_fn(
+                ctx.checkpoint(f"Page-fit retry: calling {model}")
+                retry_resp = _llm_or_502(
+                    f"{req.session_id} model={model} auto_retry", retry_fn,
                     retry_payload,
                     actual_pages=pi["page_count"],
                     target_pages=req.pages,
@@ -673,6 +771,7 @@ async def tailor(req: TailorRequest):
                     additional_instructions=req.additional_instructions,
                     final_instructions=req.final_instructions,
                 )
+                ctx.checkpoint("Rendering page-fit retry")
                 mod_fields = retry_resp["placeholders"]
                 if fmt == "tex":
                     mod_fields = _normalize_tex_values(mod_fields, fields)
@@ -683,11 +782,13 @@ async def tailor(req: TailorRequest):
                 clean_ctx = build_context(mod_fields, sensitive_fields)
 
                 handler2 = _handler_for(fmt, template_path, out_dir)
-                output_path = handler2.post_llm_process(
-                    clean_ctx, metadata={**run_meta, "suffix": "_retry"},
+                output_path = _render_or_500(
+                    handler2, clean_ctx, {**run_meta, "suffix": "_retry"},
+                    "page-fit retry",
                 )
                 retry_number = 1
 
+                ctx.checkpoint("Checking page count")
                 pi2 = _check_pages(output_path, fmt)
                 if pi2:
                     within2 = pi2["page_count"] <= req.pages
@@ -701,7 +802,7 @@ async def tailor(req: TailorRequest):
 
                 _auto_retry_label = (
                     f"Page-fit retry "
-                    f"({pi['page_count']}p \u2192 target {req.pages}p)"
+                    f"({pi['page_count']}p → target {req.pages}p)"
                 )
                 changes_log.append(
                     ChangeLogEntry(
@@ -721,6 +822,7 @@ async def tailor(req: TailorRequest):
                     }
                 )
 
+    ctx.checkpoint("Building preview")
     preview_html = render_preview_html(output_path, fmt)
 
     # Build per-stage download metadata.
@@ -764,12 +866,10 @@ async def tailor(req: TailorRequest):
         "changes_log": [e.model_dump() for e in changes_log],
         "base_fields": base_fields,
         "stages": stages,
+        **run_fields,
     }
-    session_store.add_output(req.session_id, output_info)
-
-    # A fresh resume output makes any previously generated cover letter stale
-    # (it was based on an older resume). No-op when no CL output exists.
-    session_store.mark_cover_letter_stale(req.session_id)
+    # The single write of this run; refused if the run was cancelled.
+    ctx.commit(lambda: _commit_resume_output(req.session_id, output_info))
 
     stage_diffs = _build_stage_diffs(base_fields, stages)
 
@@ -791,25 +891,46 @@ async def tailor(req: TailorRequest):
 # ── retry (user-initiated, indefinite) ─────────────────────────────
 
 
-@router.post("/retry", response_model=TailorResponse)
-@locked_endpoint("resume")
-async def retry(req: RetryRequest):
-    try:
-        session = session_store.get_session(req.session_id)
-    except FileNotFoundError:
-        raise HTTPException(404, "Session not found")
+@router.post("/retry", response_model=RunStartResponse, status_code=202)
+def retry(req: RetryRequest):
+    """Start a manual page-fit retry run on a previous output."""
+    session = _session_or_404(req.session_id)
 
     prev_output = session_store.get_output(req.session_id, req.output_id)
     if prev_output is None:
         raise HTTPException(404, "Output not found")
 
-    pages = prev_output.get("pages")
-    if not pages:
+    if not prev_output.get("pages"):
         raise HTTPException(400, "Cannot retry without a page target")
 
-    fmt = session["file_format"]
-    template_path = session_store.template_file_path(req.session_id)
-    out_dir = session_store.output_dir(req.session_id)
+    def prepare(workdir: Path):
+        # Retry the output against the exact template + placeholders that made
+        # it. Outputs from before runs existed fall back to the live session.
+        snap_template = prev_output.get("template_path")
+        snap_phs = prev_output.get("placeholders_snapshot")
+        if snap_template and Path(snap_template).exists() and snap_phs is not None:
+            template_path = Path(snap_template)
+            placeholders = snap_phs
+        else:
+            template_path = snapshot_template(req.session_id, session, "resume", workdir)
+            placeholders = session["placeholders"]
+        return lambda ctx: _retry_pipeline(
+            ctx, req, session["file_format"], prev_output, template_path, placeholders,
+        )
+
+    return start_snapshot_run(req.session_id, "retry", prepare)
+
+
+def _retry_pipeline(
+    ctx: runs.RunContext,
+    req: RetryRequest,
+    fmt: str,
+    prev_output: dict,
+    template_path: Path,
+    placeholders_snapshot: dict,
+) -> TailorResponse:
+    out_dir = ctx.workdir
+    pages = prev_output["pages"]
 
     prev_mod_fields = prev_output["mod_fields"]
     model = prev_output["model"]
@@ -819,13 +940,14 @@ async def retry(req: RetryRequest):
     acc = prev_output["acc"]
 
     original_fields, sensitive_fields = _split_placeholder_dicts(
-        session["placeholders"], timezone=req.timezone,
+        placeholders_snapshot, timezone=req.timezone,
     )
 
     handler = _handler_for(fmt, template_path, out_dir)
     full_resume = handler.get_resume_str()
     is_tex = fmt == "tex"
 
+    ctx.checkpoint("Analyzing layout")
     prev_path = Path(prev_output["file_path"])
     mbp = analyze_for(_handler_class(fmt), prev_path, prev_mod_fields)
 
@@ -845,20 +967,19 @@ async def retry(req: RetryRequest):
     }
 
     retry_fn = second_retry_fn(_handler_class(fmt))
-    try:
-        llm_resp = retry_fn(
-            payload,
-            actual_pages=actual,
-            target_pages=pages,
-            last_page_fill_pct=fill,
-            mbp_analysis=mbp,
-            model=model,
-            additional_instructions=req.additional_instructions,
-            final_instructions=req.final_instructions,
-        )
-    except Exception as exc:
-        print(f"LLM CALL FAILED [{req.session_id}] model={model} manual_retry: {exc}")
-        raise HTTPException(502, f"LLM call failed: {exc}") from exc
+    ctx.checkpoint(f"Calling {model}")
+    llm_resp = _llm_or_502(
+        f"{req.session_id} model={model} manual_retry", retry_fn,
+        payload,
+        actual_pages=actual,
+        target_pages=pages,
+        last_page_fill_pct=fill,
+        mbp_analysis=mbp,
+        model=model,
+        additional_instructions=req.additional_instructions,
+        final_instructions=req.final_instructions,
+    )
+    ctx.checkpoint("Rendering")
 
     new_mod = llm_resp["placeholders"]
     if is_tex:
@@ -896,8 +1017,9 @@ async def retry(req: RetryRequest):
 
     clean_ctx = build_context(new_mod, sensitive_fields)
     handler2 = _handler_for(fmt, template_path, out_dir)
-    output_path = handler2.post_llm_process(clean_ctx, metadata=run_meta)
+    output_path = _render_or_500(handler2, clean_ctx, run_meta, "manual retry")
 
+    ctx.checkpoint("Checking page count")
     page_info_resp: PageInfoResponse | None = None
     can_retry = False
     pi = _check_pages(output_path, fmt)
@@ -913,7 +1035,7 @@ async def retry(req: RetryRequest):
 
     _manual_retry_label = (
         f"Manual retry #{retry_number} "
-        f"({actual}p \u2192 target {pages}p)"
+        f"({actual}p → target {pages}p)"
     )
     changes_log.append(
         ChangeLogEntry(
@@ -933,6 +1055,7 @@ async def retry(req: RetryRequest):
         }
     )
 
+    ctx.checkpoint("Building preview")
     preview_html = render_preview_html(output_path, fmt)
 
     is_tex_fmt = fmt == "tex"
@@ -964,11 +1087,12 @@ async def retry(req: RetryRequest):
         "changes_log": [e.model_dump() for e in changes_log],
         "base_fields": base_fields,
         "stages": stages,
+        "run_id": ctx.run_id,
+        "run_dir": str(out_dir),
+        "template_path": str(template_path),
+        "placeholders_snapshot": placeholders_snapshot,
     }
-    session_store.add_output(req.session_id, output_info)
-
-    # Manual resume retry → any existing cover letter no longer matches.
-    session_store.mark_cover_letter_stale(req.session_id)
+    ctx.commit(lambda: _commit_resume_output(req.session_id, output_info))
 
     stage_diffs = _build_stage_diffs(base_fields, stages)
 

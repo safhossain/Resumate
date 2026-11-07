@@ -19,7 +19,7 @@ def _get_output_or_404(session_id: str, output_id: str) -> dict:
 
 
 @router.get("/output/{session_id}/{output_id}/preview")
-async def preview_output(session_id: str, output_id: str):
+def preview_output(session_id: str, output_id: str):
     try:
         session = session_store.get_session(session_id)
     except FileNotFoundError:
@@ -38,7 +38,7 @@ async def preview_output(session_id: str, output_id: str):
 
 
 @router.get("/output/{session_id}/{output_id}/download")
-async def download_output(session_id: str, output_id: str):
+def download_output(session_id: str, output_id: str):
     """Legacy single-file download — returns the final/latest output file."""
     output = _get_output_or_404(session_id, output_id)
     output_path = Path(output["file_path"])
@@ -73,7 +73,7 @@ def _resolve_stage_paths(output: dict, stage: str) -> tuple[Path | None, Path | 
 
 
 @router.get("/output/{session_id}/{output_id}/download/stage/{stage}")
-async def download_stage_pdf(session_id: str, output_id: str, stage: str):
+def download_stage_pdf(session_id: str, output_id: str, stage: str):
     """Download the PDF (or docx/txt) for a specific pipeline stage."""
     output = _get_output_or_404(session_id, output_id)
     pdf_path, _ = _resolve_stage_paths(output, stage)
@@ -83,7 +83,7 @@ async def download_stage_pdf(session_id: str, output_id: str, stage: str):
 
 
 @router.get("/output/{session_id}/{output_id}/download/stage/{stage}/tex")
-async def download_stage_tex(session_id: str, output_id: str, stage: str):
+def download_stage_tex(session_id: str, output_id: str, stage: str):
     """Download the .tex source for a specific pipeline stage."""
     output = _get_output_or_404(session_id, output_id)
     _, tex_path = _resolve_stage_paths(output, stage)

@@ -19,14 +19,14 @@ const canTailor = computed(
   () =>
     session.hasSession &&
     !session.hasJinjaHazards &&
-    !pipeline.isGeneratingCl &&
+    !pipeline.isRunning &&
     session.placeholderList.length > 0 &&
     pipeline.jobPosting.trim().length > 0,
 )
 
 const disabledReason = computed(() => {
-  if (pipeline.isTailoring) return 'Tailoring in progress…'
-  if (pipeline.isGeneratingCl) return 'Cover-letter generation in progress — wait for it to finish.'
+  if (pipeline.isRetrying) return 'A page-limit retry is running — cancel it in the Output panel or wait.'
+  if (pipeline.isGeneratingCl) return 'Cover-letter generation is running — cancel it in the Output panel or wait.'
   if (session.hasSession && session.hasJinjaHazards) {
     return (
       'Tailoring is disabled: this document contains template markers ' +
@@ -135,21 +135,59 @@ async function goHome() {
       {{ pipeline.error }}
     </p>
 
-    <!-- tailor button -->
-    <button
-      :disabled="!canTailor || pipeline.isTailoring"
-      :title="disabledReason || 'Tailor Resume'"
-      class="flex items-center gap-2 px-4 py-1.5 rounded-lg font-semibold text-sm transition-colors flex-shrink-0"
-      :class="canTailor && !pipeline.isTailoring
-        ? 'bg-blue-600 hover:bg-blue-500 text-white cursor-pointer'
-        : 'bg-gray-800 text-gray-500 cursor-not-allowed'"
-      @click="pipeline.tailor()"
-    >
-      <svg v-if="pipeline.isTailoring" class="animate-spin h-3.5 w-3.5" viewBox="0 0 24 24" fill="none">
-        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
-        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
-      </svg>
-      <span>{{ pipeline.isTailoring ? 'Tailoring…' : 'Tailor Resume' }}</span>
-    </button>
+    <div class="flex shrink-0 items-stretch gap-2">
+      <button
+        type="button"
+        aria-label="Mute completion sounds"
+        :aria-pressed="pipeline.completionSoundsMuted"
+        :title="pipeline.completionSoundsMuted ? 'Unmute completion sounds' : 'Mute completion sounds'"
+        class="inline-flex w-8 items-center justify-center rounded-lg bg-gray-800 hover:bg-gray-700 cursor-pointer transition-colors focus-visible:ring-2 focus-visible:ring-blue-500"
+        :class="pipeline.completionSoundsMuted ? 'text-gray-400' : 'text-gray-200'"
+        @click="pipeline.toggleCompletionSounds()"
+      >
+        <svg aria-hidden="true" class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M11 5 6 9H3v6h3l5 4V5Z" />
+          <path v-if="pipeline.completionSoundsMuted" d="m16 9 6 6m0-6-6 6" />
+          <path v-else d="M15.5 8.5a5 5 0 0 1 0 7m3-10a9 9 0 0 1 0 13" />
+        </svg>
+      </button>
+
+      <!-- while tailoring: live stage + elapsed, and the button becomes Cancel -->
+      <!-- stage label only where there's room; the Cancel button always fits -->
+      <div
+        v-if="pipeline.isTailoring && pipeline.activeRun"
+        class="hidden xl:flex items-center text-xs text-gray-400 max-w-xs min-w-0"
+        :title="pipeline.activeRun.stage"
+      >
+        <span class="truncate">{{ pipeline.activeRun.stage }}…</span>
+      </div>
+
+      <button
+        v-if="pipeline.isTailoring"
+        type="button"
+        :title="`${pipeline.activeRun?.stage ?? 'Running'}… Cancel this run. It works on your placeholders as they were when you clicked Tailor; edits you make now apply to the next run. Credits already spent on the current LLM call are not refunded.`"
+        class="flex items-center gap-2 px-4 py-1.5 rounded-lg font-semibold text-sm transition-colors flex-shrink-0 bg-red-600/80 hover:bg-red-500 text-white cursor-pointer"
+        @click="pipeline.cancelRun()"
+      >
+        <svg class="animate-spin h-3.5 w-3.5" viewBox="0 0 24 24" fill="none">
+          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
+          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
+        </svg>
+        <span>Cancel</span>
+        <span class="tabular-nums font-normal text-red-100/80">{{ pipeline.runElapsed }}</span>
+      </button>
+      <button
+        v-else
+        :disabled="!canTailor"
+        :title="disabledReason || 'Tailor Resume'"
+        class="flex items-center gap-2 px-4 py-1.5 rounded-lg font-semibold text-sm transition-colors flex-shrink-0"
+        :class="canTailor
+          ? 'bg-blue-600 hover:bg-blue-500 text-white cursor-pointer'
+          : 'bg-gray-800 text-gray-500 cursor-not-allowed'"
+        @click="pipeline.tailor()"
+      >
+        <span>Tailor Resume</span>
+      </button>
+    </div>
   </header>
 </template>

@@ -174,15 +174,23 @@ const canGenerateCl = computed(() => {
 })
 
 const clButtonLabel = computed(() => {
-  if (pipeline.isGeneratingCl) return 'Generating cover letter…'
+  if (pipeline.isGeneratingCl) {
+    return `Cancel cover letter (${pipeline.activeRun?.stage ?? 'running'}… ${pipeline.runElapsed})`
+  }
   if (clOutput.value && clStale.value) return 'Regenerate Cover Letter (stale)'
   if (clOutput.value) return 'Regenerate Cover Letter'
   return 'Generate Cover Letter'
 })
 
-async function onGenerateCl() {
+async function onClButton() {
+  if (pipeline.isGeneratingCl) {
+    await pipeline.cancelRun()
+    return
+  }
+  const before = pipeline.latestClOutput
   await pipeline.generateCoverLetter()
-  if (pipeline.latestClOutput && !pipeline.clError) {
+  // Only jump to the letter when this run produced one (not on cancel).
+  if (pipeline.latestClOutput && pipeline.latestClOutput !== before && !pipeline.clError) {
     activeTab.value = 'cover'
     clView.value = 'output'
   }
@@ -193,8 +201,14 @@ const clDiff = computed<StageDiff | null>(() => {
   return diffs.length ? diffs[diffs.length - 1] : null
 })
 
-// Manual resume retry is blocked while a CL run is in flight (two-way).
-const retryBlocked = computed(() => pipeline.isRetrying || pipeline.isGeneratingCl)
+// Manual resume retry is blocked while another run is in flight; while the
+// retry itself runs, the button cancels it.
+const retryBlocked = computed(() => pipeline.isRunning && !pipeline.isRetrying)
+
+function onRetryButton() {
+  if (pipeline.isRetrying) void pipeline.cancelRun()
+  else void pipeline.retry()
+}
 </script>
 
 <template>
@@ -311,29 +325,40 @@ const retryBlocked = computed(() => pipeline.isRetrying || pipeline.isGenerating
         <button
           v-if="pipeline.latestOutput.can_retry"
           :disabled="retryBlocked"
-          :title="pipeline.isGeneratingCl
-            ? 'Blocked while the cover letter is generating'
-            : 'Retry resume tailoring against the page limit'"
-          class="px-3 py-1 rounded text-xs font-medium bg-amber-600/20 text-amber-400 hover:bg-amber-600/40 transition-colors disabled:opacity-50"
-          @click="pipeline.retry()"
+          :title="pipeline.isRetrying
+            ? 'Cancel this retry (credits already spent are not refunded)'
+            : retryBlocked
+              ? 'Blocked while another run is in progress'
+              : 'Retry resume tailoring against the page limit'"
+          class="px-3 py-1 rounded text-xs font-medium transition-colors disabled:opacity-50"
+          :class="pipeline.isRetrying
+            ? 'bg-red-600/30 text-red-300 hover:bg-red-600/50'
+            : 'bg-amber-600/20 text-amber-400 hover:bg-amber-600/40'"
+          @click="onRetryButton"
         >
-          <span v-if="pipeline.isRetrying">Retrying…</span>
+          <span v-if="pipeline.isRetrying">
+            Cancel retry ({{ pipeline.activeRun?.stage }}… {{ pipeline.runElapsed }})
+          </span>
           <span v-else>Retry (page limit)</span>
         </button>
 
         <!-- generate cover letter (exists post-RO only — this panel IS post-RO) -->
         <button
-          :disabled="!canGenerateCl"
-          :title="session.clHasJinjaHazards
+          :disabled="!canGenerateCl && !pipeline.isGeneratingCl"
+          :title="pipeline.isGeneratingCl
+            ? 'Cancel cover-letter generation (credits already spent are not refunded)'
+            : session.clHasJinjaHazards
             ? 'The uploaded cover letter contains template markers — remove them and re-upload'
             : clStale
               ? 'The resume changed since the last cover letter — generate a fresh one'
               : 'Generate a cover letter based on this tailored resume'"
           class="px-3 py-1 rounded text-xs font-medium transition-colors disabled:opacity-50 flex items-center gap-1.5"
-          :class="clStale && clOutput
-            ? 'bg-amber-600/20 text-amber-300 hover:bg-amber-600/40'
-            : 'bg-teal-600/20 text-teal-300 hover:bg-teal-600/40'"
-          @click="onGenerateCl"
+          :class="pipeline.isGeneratingCl
+            ? 'bg-red-600/30 text-red-300 hover:bg-red-600/50'
+            : clStale && clOutput
+              ? 'bg-amber-600/20 text-amber-300 hover:bg-amber-600/40'
+              : 'bg-teal-600/20 text-teal-300 hover:bg-teal-600/40'"
+          @click="onClButton"
         >
           <svg v-if="pipeline.isGeneratingCl" class="animate-spin h-3 w-3" viewBox="0 0 24 24" fill="none">
             <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />

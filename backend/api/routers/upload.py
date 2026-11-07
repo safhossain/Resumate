@@ -251,7 +251,7 @@ def _process_tex(file_path: Path) -> tuple[str, list[dict], str, str | None]:
 
 
 @router.post("/upload", response_model=UploadResponse)
-async def upload_file(file: UploadFile = File(...)):
+def upload_file(file: UploadFile = File(...)):
     filename = file.filename or "upload"
     suffix = Path(filename).suffix.lower()
 
@@ -274,7 +274,7 @@ async def upload_file(file: UploadFile = File(...)):
     (sdir / "outputs").mkdir(exist_ok=True)
 
     original_path = sdir / f"original{suffix}"
-    content = await file.read()
+    content = file.file.read()
     with open(original_path, "wb") as f:
         f.write(content)
 

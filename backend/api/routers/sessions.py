@@ -11,18 +11,18 @@ from ..models import (
     SessionSaveRequest,
     SessionSummary,
 )
-from .. import session_store
+from .. import runs, session_store
 
 router = APIRouter()
 
 
 @router.get("/sessions", response_model=list[SessionSummary])
-async def list_sessions():
+def list_sessions():
     return [SessionSummary(**s) for s in session_store.list_sessions()]
 
 
 @router.get("/sessions/{session_id}", response_model=SessionDetail)
-async def get_session(session_id: str):
+def get_session(session_id: str):
     try:
         data = session_store.get_session(session_id)
     except FileNotFoundError:
@@ -58,7 +58,7 @@ async def get_session(session_id: str):
 
 
 @router.post("/sessions/{session_id}/save")
-async def save_session(session_id: str, body: SessionSaveRequest):
+def save_session(session_id: str, body: SessionSaveRequest):
     try:
         session_store.get_session(session_id)
     except FileNotFoundError:
@@ -76,7 +76,7 @@ class AccUpdateRequest(BaseModel):
 
 
 @router.patch("/sessions/{session_id}/acc")
-async def update_session_acc(session_id: str, body: AccUpdateRequest):
+def update_session_acc(session_id: str, body: AccUpdateRequest):
     try:
         session_store.update_session(session_id, {"acc": body.acc})
     except FileNotFoundError:
@@ -89,7 +89,7 @@ class AdditionalInstructionsUpdateRequest(BaseModel):
 
 
 @router.patch("/sessions/{session_id}/additional-instructions")
-async def update_session_additional_instructions(
+def update_session_additional_instructions(
     session_id: str, body: AdditionalInstructionsUpdateRequest,
 ):
     try:
@@ -102,17 +102,25 @@ async def update_session_additional_instructions(
 
 
 @router.delete("/sessions/all")
-async def delete_all_sessions():
+def delete_all_sessions():
     for s in session_store.list_sessions():
-        session_store.delete_session(s["session_id"])
+        _delete(s["session_id"])
     return {"ok": True}
 
 
 @router.delete("/sessions/{session_id}")
-async def delete_session(session_id: str):
+def delete_session(session_id: str):
     try:
         session_store.get_session(session_id)
     except FileNotFoundError:
         raise HTTPException(404, "Session not found")
-    session_store.delete_session(session_id)
+    _delete(session_id)
     return {"ok": True}
+
+
+def _delete(session_id: str) -> None:
+    # Stop its runs first; give a cancelled run a moment to release files
+    # (Windows can't delete a file another thread still has open).
+    runs.cancel_session_runs(session_id)
+    runs.wait_for_session_threads(session_id, timeout_s=2.0)
+    session_store.delete_session(session_id)

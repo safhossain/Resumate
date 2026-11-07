@@ -1,8 +1,20 @@
-"""Thin persistence layer: read/write backend/sessions/{id}/session.json."""
+"""Thin persistence layer: read/write backend/sessions/{id}/session.json.
+
+Concurrency: tailor / cover-letter runs execute on background threads
+(``backend/api/runs.py``) while the user keeps editing, so every public
+function here holds a per-session re-entrant lock around its whole
+load -> modify -> save, and ``_save`` writes atomically (temp file +
+``os.replace``). Reads take the lock too: on Windows ``os.replace`` fails
+while another handle has the file open.
+"""
 
 from __future__ import annotations
 
+import functools
 import json
+import os
+import threading
+import time
 import uuid
 import shutil
 from pathlib import Path
@@ -11,6 +23,29 @@ from typing import Optional
 
 # KNOB storage.sessions_dir: where webapp sessions (JSON + files + outputs) live
 SESSIONS_DIR = Path(__file__).resolve().parent.parent / "sessions"
+
+_LOCKS: dict[str, threading.RLock] = {}
+_LOCKS_GUARD = threading.Lock()
+
+
+def session_lock(session_id: str) -> threading.RLock:
+    """The re-entrant lock that serializes all access to one session's JSON."""
+    with _LOCKS_GUARD:
+        lock = _LOCKS.get(session_id)
+        if lock is None:
+            lock = _LOCKS[session_id] = threading.RLock()
+        return lock
+
+
+def _locked(fn):
+    """Hold the session's lock (first positional arg) for the whole call."""
+
+    @functools.wraps(fn)
+    def wrapper(session_id: str, *args, **kwargs):
+        with session_lock(session_id):
+            return fn(session_id, *args, **kwargs)
+
+    return wrapper
 
 
 def _session_dir(session_id: str) -> Path:
@@ -29,12 +64,34 @@ def _load(session_id: str) -> dict:
         return json.load(f)
 
 
+@_locked
 def _save(session_id: str, data: dict) -> None:
     data["updated_at"] = datetime.now(timezone.utc).isoformat()
     path = _session_file(session_id)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
+    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:6]}.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
+    # Windows: os.replace raises PermissionError while something outside this
+    # process (an editor, antivirus) briefly holds session.json open.
+    for attempt in range(5):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 4:
+                tmp.unlink(missing_ok=True)
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
+def run_dir(session_id: str, run_id: str) -> Path:
+    """Private working folder of one run: its template snapshot + outputs.
+
+    Committed runs keep it (outputs point into it); cancelled or failed runs
+    delete it when their thread exits.
+    """
+    return _session_dir(session_id) / "runs" / run_id
 
 
 # ── public helpers ──────────────────────────────────────────────────
@@ -60,10 +117,12 @@ def _doc_root(data: dict, doc: str) -> dict:
     raise ValueError(f"Unknown doc kind: {doc!r}")
 
 
+@_locked
 def get_session(session_id: str) -> dict:
     return _load(session_id)
 
 
+@_locked
 def update_session(session_id: str, updates: dict) -> dict:
     data = _load(session_id)
     data.update(updates)
@@ -71,6 +130,7 @@ def update_session(session_id: str, updates: dict) -> dict:
     return data
 
 
+@_locked
 def original_file_path(session_id: str, doc: str = "resume") -> Path:
     data = _load(session_id)
     root = _doc_root(data, doc)
@@ -79,6 +139,7 @@ def original_file_path(session_id: str, doc: str = "resume") -> Path:
     return _session_dir(session_id) / f"{prefix}{suffix}"
 
 
+@_locked
 def template_file_path(session_id: str, doc: str = "resume") -> Path:
     data = _load(session_id)
     root = _doc_root(data, doc)
@@ -103,6 +164,7 @@ def cl_output_dir(session_id: str) -> Path:
     return _session_dir(session_id) / "outputs_cl"
 
 
+@_locked
 def add_placeholder(
     session_id: str,
     key: str,
@@ -129,6 +191,7 @@ def add_placeholder(
     return placeholder
 
 
+@_locked
 def rename_placeholder(session_id: str, old_key: str, new_key: str, doc: str = "resume") -> dict:
     data = _load(session_id)
     root = _doc_root(data, doc)
@@ -154,6 +217,7 @@ def rename_placeholder(session_id: str, old_key: str, new_key: str, doc: str = "
     return renamed
 
 
+@_locked
 def resize_placeholder(
     session_id: str,
     key: str,
@@ -184,6 +248,7 @@ def resize_placeholder(
     return ph
 
 
+@_locked
 def update_placeholder_type(session_id: str, key: str, new_type: str, doc: str = "resume") -> dict:
     data = _load(session_id)
     root = _doc_root(data, doc)
@@ -196,6 +261,7 @@ def update_placeholder_type(session_id: str, key: str, new_type: str, doc: str =
     return ph
 
 
+@_locked
 def remove_placeholder(session_id: str, key: str, doc: str = "resume") -> None:
     data = _load(session_id)
     root = _doc_root(data, doc)
@@ -204,6 +270,7 @@ def remove_placeholder(session_id: str, key: str, doc: str = "resume") -> None:
     _save(session_id, data)
 
 
+@_locked
 def reorder_placeholders(session_id: str, ordered_keys: list[str], doc: str = "resume") -> dict:
     """Rebuild the placeholders dict in *ordered_keys* order.
 
@@ -227,12 +294,14 @@ def reorder_placeholders(session_id: str, ordered_keys: list[str], doc: str = "r
     return new_phs
 
 
+@_locked
 def add_output(session_id: str, output_info: dict) -> None:
     data = _load(session_id)
     data["outputs"].append(output_info)
     _save(session_id, data)
 
 
+@_locked
 def get_output(session_id: str, output_id: str) -> Optional[dict]:
     """Find an output by id — searches resume outputs, then cover-letter outputs."""
     data = _load(session_id)
@@ -249,6 +318,7 @@ def get_output(session_id: str, output_id: str) -> Optional[dict]:
 # ── cover-letter sub-document ───────────────────────────────────────
 
 
+@_locked
 def set_cover_letter(session_id: str, cl_data: dict) -> dict:
     """Attach (or replace) the cover-letter sub-document on a session."""
     data = _load(session_id)
@@ -257,6 +327,7 @@ def set_cover_letter(session_id: str, cl_data: dict) -> dict:
     return data
 
 
+@_locked
 def clear_cover_letter_artifacts(session_id: str) -> None:
     """Delete on-disk cover-letter source, template, and output files.
 
@@ -271,8 +342,17 @@ def clear_cover_letter_artifacts(session_id: str) -> None:
     cl_out = cl_output_dir(session_id)
     if cl_out.exists():
         shutil.rmtree(cl_out, ignore_errors=True)
+    # Cover-letter outputs made by runs live in their own run folders.
+    try:
+        cl = _load(session_id).get("cover_letter") or {}
+    except FileNotFoundError:
+        cl = {}
+    for out in cl.get("outputs", []):
+        if out.get("run_dir"):
+            shutil.rmtree(out["run_dir"], ignore_errors=True)
 
 
+@_locked
 def remove_cover_letter(session_id: str) -> None:
     """Detach the cover-letter document and delete its files."""
     data = _load(session_id)
@@ -281,6 +361,7 @@ def remove_cover_letter(session_id: str) -> None:
     clear_cover_letter_artifacts(session_id)
 
 
+@_locked
 def update_cover_letter(session_id: str, updates: dict) -> dict:
     data = _load(session_id)
     cl = data.get("cover_letter")
@@ -291,6 +372,7 @@ def update_cover_letter(session_id: str, updates: dict) -> dict:
     return data
 
 
+@_locked
 def add_cl_output(session_id: str, output_info: dict) -> None:
     data = _load(session_id)
     cl = data.get("cover_letter")
@@ -302,6 +384,7 @@ def add_cl_output(session_id: str, output_info: dict) -> None:
     _save(session_id, data)
 
 
+@_locked
 def mark_cover_letter_stale(session_id: str) -> None:
     """Called after a resume manual retry: any existing CL output no longer
     reflects the latest resume. No-op when there's no CL or no CL output."""
@@ -321,8 +404,9 @@ def list_sessions() -> list[dict]:
         sf = sdir / "session.json"
         if not sf.exists():
             continue
-        with open(sf, encoding="utf-8") as f:
-            data = json.load(f)
+        with session_lock(sdir.name):
+            with open(sf, encoding="utf-8") as f:
+                data = json.load(f)
         sessions.append(
             {
                 "session_id": data["session_id"],
@@ -337,7 +421,12 @@ def list_sessions() -> list[dict]:
     return sessions
 
 
+@_locked
 def delete_session(session_id: str) -> None:
     sdir = _session_dir(session_id)
-    if sdir.exists():
-        shutil.rmtree(sdir)
+    if not sdir.exists():
+        return
+    # session.json first: the session is gone even if a file still held open
+    # by a finishing run thread blocks the rest of the folder on Windows.
+    _session_file(session_id).unlink(missing_ok=True)
+    shutil.rmtree(sdir, ignore_errors=True)

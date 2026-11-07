@@ -386,6 +386,9 @@ export const useSessionStore = defineStore('session', () => {
     const pipeline = usePipelineStore()
     pipeline.acc = data.acc ?? ''
     pipeline.replaceAdditionalInstructions(data.additional_instructions ?? '')
+    // A run started earlier (before a reload or session switch) may still be
+    // going: follow it again so its Cancel button and result come back.
+    void pipeline.reattachRun(data.session_id)
   }
 
   /** Refresh only the cover-letter slot from the server (e.g. after a

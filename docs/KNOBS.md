@@ -44,6 +44,7 @@ right area, and run `--check`. If you remove or rename one, do both sides.
 | Prompts | prompt.resume.system, prompt.resume.page, prompt.resume.retry, prompt.resume.tex, prompt.user_instructions, prompt.moddeg_guide, prompt.cover_letter |
 | Rewrite controls | moddeg.levels, moddeg.default, faux.default |
 | Page limit and retries | pages.default, retry.cover_letter.max |
+| Background runs | runs.max_live, ui.run_poll |
 | Layout analysis (MBP) | mbp.tiers, mbp.bullet_overhead, mbp.y_tolerance, mbp.match_threshold, mbp.skip_keys |
 | Rendering toolchain | render.libreoffice_timeout, render.pdflatex |
 | Templates and formats | template.cli, delimiters, sentinel.remove, sentinel.tex_macro, escape.latex, escape.xml, formats.upload |
@@ -211,6 +212,23 @@ Automatic page-fit retries per cover-letter run (total LLM calls = 1 + this).
 Cover letters have no manual retry.
 - **Also update:** the module docstrings of `backend/api/routers/cover_letter.py`
   and `backend/llm_integration/COVER_LETTER_CALL.py` ("up to 2").
+
+## Background runs
+
+Tailor, retry and cover-letter generation run as cancellable background jobs
+(`backend/api/runs.py`; the UI follows them in `stores/pipeline.ts`).
+**Verify:** start a tailor in the webapp, click Cancel, and check the server
+log shows `RUN CANCEL` then `RUN CANCELLED ... stopped at: <stage>`, and that
+no new output appears in the session.
+
+### runs.max_live
+Maximum run threads alive at once across all sessions, counting cancelled runs
+that are still finishing their current LLM call. Past it, starting a run
+answers 429. Each cancelled run lingers for at most one LLM call.
+
+### ui.run_poll
+How often the UI polls `GET /runs/{id}` (750 ms) and how many failed polls in
+a row (10) make it give up and report the run as lost.
 
 ## Layout analysis (MBP)
 
@@ -398,8 +416,9 @@ default 5173.
 
 ### storage.sessions_dir
 Where webapp sessions live: one folder per session with `session.json`,
-original/template files, `outputs/` and `outputs_cl/`. Also served read-only
-at `/api/static/sessions`. Gitignored.
+original/template files and `runs/<run_id>/` (each run's template snapshot and
+outputs; `outputs/` and `outputs_cl/` hold outputs from before runs existed).
+Also served read-only at `/api/static/sessions`. Gitignored.
 
 ### cli.paths
 CLI input and output locations: master templates, `fields.json`

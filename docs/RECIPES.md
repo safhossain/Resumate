@@ -135,10 +135,19 @@ Reserved keys are always sensitive and get a computed value at render time.
 2. Request/response models go in `backend/api/models.py`.
 3. Persist through `backend/api/session_store.py` helpers, never by writing
    `session.json` directly. Open JSON/text with `encoding="utf-8"`.
-4. Endpoints that run the LLM or render documents: wrap provider errors as
-   HTTP 502 (`LLM call failed: ...`) like `/tailor`, and use
-   `@locked_endpoint("resume" | "cover_letter")` below the route decorator.
-5. Frontend: a typed function in `client.ts`, called from a store.
+4. Make the route a plain `def` (not `async def`) when it touches disk or
+   runs a subprocess, so it doesn't freeze the event loop.
+5. Endpoints that run the LLM or render documents are runs, not long requests
+   (see `/tailor` in `routers/tailor.py`): validate fast and return 202 via
+   `start_snapshot_run(session_id, kind, prepare)`. `prepare(workdir)`
+   snapshots what the run needs (e.g. `snapshot_template`) and returns the
+   pipeline function. In the pipeline call `ctx.checkpoint("Stage label")`
+   before and after every slow step, wrap provider errors with `_llm_or_502`,
+   write outputs into `ctx.workdir`, and persist only inside
+   `ctx.commit(...)`. Add the kind to `RunKind` in `client.ts`.
+6. Frontend: a typed function in `client.ts`, called from a store. For runs,
+   start it through `_run(...)` in `stores/pipeline.ts` so Cancel, polling
+   and the stale-reply guard come for free.
 
 ## Add a document format
 

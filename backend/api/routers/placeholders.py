@@ -155,7 +155,7 @@ def _ph_response(
 
 
 @router.post("/placeholder", response_model=PlaceholderResponse)
-async def add_placeholder(body: PlaceholderCreate):
+def add_placeholder(body: PlaceholderCreate):
     try:
         session = session_store.get_session(body.session_id)
     except FileNotFoundError:
@@ -223,7 +223,7 @@ async def add_placeholder(body: PlaceholderCreate):
 
 
 @router.patch("/placeholder/{session_id}/reorder")
-async def reorder_placeholders(session_id: str, body: PlaceholderReorderRequest, doc: str = "resume"):
+def reorder_placeholders(session_id: str, body: PlaceholderReorderRequest, doc: str = "resume"):
     try:
         session = session_store.get_session(session_id)
     except FileNotFoundError:
@@ -244,7 +244,7 @@ async def reorder_placeholders(session_id: str, body: PlaceholderReorderRequest,
 
 
 @router.patch("/placeholder/{session_id}/{key}/resize", response_model=PlaceholderResponse)
-async def resize_placeholder(session_id: str, key: str, body: PlaceholderResize, doc: str = "resume"):
+def resize_placeholder(session_id: str, key: str, body: PlaceholderResize, doc: str = "resume"):
     """Move a placeholder's start/end boundary to a new pair of offsets.
 
     Rejects (409) when the new range overlaps a *different* placeholder — this
@@ -300,7 +300,7 @@ async def resize_placeholder(session_id: str, key: str, body: PlaceholderResize,
 
 
 @router.patch("/placeholder/{session_id}/{key}/rename")
-async def rename_placeholder(session_id: str, key: str, new_key: str, doc: str = "resume"):
+def rename_placeholder(session_id: str, key: str, new_key: str, doc: str = "resume"):
     clean = sanitize_key(new_key)
     if not clean:
         raise HTTPException(400, "New key is empty after sanitization")
@@ -323,7 +323,7 @@ async def rename_placeholder(session_id: str, key: str, new_key: str, doc: str =
 
 
 @router.patch("/placeholder/{session_id}/{key}/type")
-async def update_placeholder_type(session_id: str, key: str, new_type: str, doc: str = "resume"):
+def update_placeholder_type(session_id: str, key: str, new_type: str, doc: str = "resume"):
     if new_type not in ("tailor", "sensitive"):
         raise HTTPException(400, f"Invalid type: {new_type!r}")
     final_type, reserved_note = resolve_reserved_type(key, new_type)
@@ -337,7 +337,7 @@ async def update_placeholder_type(session_id: str, key: str, new_type: str, doc:
 
 
 @router.delete("/placeholder/{session_id}/{key}")
-async def delete_placeholder(session_id: str, key: str, doc: str = "resume"):
+def delete_placeholder(session_id: str, key: str, doc: str = "resume"):
     try:
         session = session_store.get_session(session_id)
     except FileNotFoundError:

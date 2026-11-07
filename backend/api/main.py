@@ -13,8 +13,13 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from .routers import upload, placeholders, tailor, sessions, output, cover_letter
+from backend import loading_spinner
+from .routers import upload, placeholders, tailor, sessions, output, cover_letter, runs
 from . import session_store
+
+# Runs execute on parallel background threads; console spinners would
+# garble each other (they stay on for the CLI).
+loading_spinner.ENABLED = False
 
 app = FastAPI(title="Resumate API", version="0.1.0")
 
@@ -37,6 +42,7 @@ app.include_router(tailor.router, prefix="/api", tags=["tailor"])
 app.include_router(sessions.router, prefix="/api", tags=["sessions"])
 app.include_router(output.router, prefix="/api", tags=["output"])
 app.include_router(cover_letter.router, prefix="/api", tags=["cover-letter"])
+app.include_router(runs.router, prefix="/api", tags=["runs"])
 
 # Serve session artefacts (PDF previews, etc.) as static files
 _sessions_dir = session_store.SESSIONS_DIR

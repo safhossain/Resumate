@@ -220,6 +220,35 @@ export interface ModelsResponse {
   default_model: string
 }
 
+/* ── background runs (backend/api/runs.py) ──────────────────────── */
+
+export type RunKind = 'tailor' | 'retry' | 'cover_letter'
+export type RunStatus = 'running' | 'committing' | 'succeeded' | 'failed' | 'cancelled'
+
+/** HTTP 202 reply of /tailor, /retry and /cover-letter/generate. */
+export interface RunStartResponse {
+  run_id: string
+  kind: RunKind
+  status: RunStatus
+}
+
+export interface RunStatusResponse<T = unknown> {
+  run_id: string
+  session_id: string
+  kind: RunKind
+  status: RunStatus
+  /** Human-readable current step, e.g. "Calling claude/opus-5". */
+  stage: string
+  elapsed_s: number
+  /** TailorResponse (tailor/retry) or CoverLetterResponse once succeeded. */
+  result: T | null
+  error: string | null
+  /** HTTP-style code of the failure (502 = LLM call failed). */
+  error_code: number | null
+  /** Cancel reply only: the run had already saved its result. */
+  late: boolean
+}
+
 /* ── API calls ──────────────────────────────────────────────────── */
 
 /**
@@ -322,7 +351,7 @@ export function reorderPlaceholders(
   })
 }
 
-export function tailorResume(data: TailorRequest): Promise<TailorResponse> {
+export function tailorResume(data: TailorRequest): Promise<RunStartResponse> {
   return request('/tailor', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -336,7 +365,7 @@ export function retryTailor(
   timezone?: string,
   additionalInstructions?: string,
   finalInstructions?: string,
-): Promise<TailorResponse> {
+): Promise<RunStartResponse> {
   return request('/retry', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -422,7 +451,7 @@ export function generateCoverLetter(
   timezone?: string,
   additionalInstructions?: string,
   finalInstructions?: string,
-): Promise<CoverLetterResponse> {
+): Promise<RunStartResponse> {
   return request('/cover-letter/generate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -435,4 +464,17 @@ export function generateCoverLetter(
       final_instructions: finalInstructions ?? '',
     }),
   })
+}
+
+export function getRun<T>(runId: string): Promise<RunStatusResponse<T>> {
+  return request(`/runs/${runId}`, { cache: 'no-store' })
+}
+
+export function cancelRun(runId: string): Promise<RunStatusResponse> {
+  return request(`/runs/${runId}/cancel`, { method: 'POST' })
+}
+
+/** The session's in-flight run (to re-attach after reload / session switch). */
+export function getActiveRun(sessionId: string): Promise<RunStatusResponse | null> {
+  return request(`/sessions/${sessionId}/active-run`, { cache: 'no-store' })
 }

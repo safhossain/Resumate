@@ -60,15 +60,19 @@ backend/
   api/
     main.py                FastAPI app, CORS, /api/health, static sessions
     models.py              Pydantic request/response models
-    session_store.py       all session.json reads/writes
+    session_store.py       all session.json reads/writes (per-session lock,
+                           atomic writes)
+    runs.py                background runs: registry, checkpoints, commit
+                           gate, cancel (tailor, retry, cover letter)
     routers/               upload, placeholders, tailor (+ /retry, /models),
-                           sessions, output, cover_letter
+                           sessions, output, cover_letter, runs (status/cancel)
     table_actions.py       docx table add/delete/edit for cover letters
-    reserved_placeholders.py, locks.py, preview.py, docx_structure.py
+    reserved_placeholders.py, preview.py, docx_structure.py
 frontend/resumate-webapp/src/
   api/client.ts            typed fetch client, waitForApi()
   stores/session.ts        session + placeholders + active document
-  stores/pipeline.ts       model/settings, tailor/retry/cover-letter runs
+  stores/pipeline.ts       model/settings, activeRun: start/poll/cancel of
+                           tailor/retry/cover-letter runs
   components/              TopBar, SessionPanel, CoverLetterPanel, PlaceholderList,
                            JobPostingPanel, DocumentViewer, OutputPanel, FlashToast
 docs/                      KNOBS.md, RECIPES.md (this system)
@@ -129,14 +133,24 @@ python -m backend.main -h           # CLI help; `examples` prints usage examples
 - **Strict JSON schemas.** Output schemas list every property in `required`
   with `additionalProperties: false`. Adding a field means updating schema,
   prompt and contract together (`docs/RECIPES.md`).
-- **Errors.** LLM/provider failures become HTTP 502 `LLM call failed: ...`.
-  A tex render failure after a successful LLM call is a partial success with
-  `render_error` set, not an exception.
+- **Errors.** LLM/provider failures become a failed run with
+  `error_code` 502 and `LLM call failed: ...` (raise `HTTPException` inside a
+  pipeline; `runs.py` records its code and detail). A tex render failure after
+  the first successful LLM call is a partial success with `render_error` set,
+  not a failure.
 - **Sessions.** Persist only through `backend/api/session_store.py`.
   Placeholder dict order is meaningful (it is the list order in the UI). New
   session fields need defaults so old sessions still load.
-- **Run locks.** Resume tailoring and cover-letter generation for one session
-  are mutually exclusive (`@locked_endpoint`, 409 on conflict).
+- **Runs.** `/tailor`, `/retry` and `/cover-letter/generate` return 202
+  `{run_id}` at once; the work runs on a background thread
+  (`backend/api/runs.py`) and the UI polls `GET /runs/{id}`. One active run
+  per session (409 otherwise). A run works only from a snapshot taken at the
+  click (its own template copy in `sessions/<id>/runs/<run_id>/`, which also
+  holds its outputs) and writes to the session only inside `ctx.commit(...)`.
+  Call `ctx.checkpoint(stage)` between slow steps so Cancel can stop it there;
+  `RunCancelled` is a `BaseException` so `except Exception` never swallows it.
+  Cancel (`POST /runs/{id}/cancel`) frees the session at once; the cancelled
+  thread exits at its next checkpoint and its folder is deleted.
 
 ## Traps
 
@@ -146,8 +160,12 @@ python -m backend.main -h           # CLI help; `examples` prints usage examples
   `api_gateway.py`.
 - `CALL_RETRY_TEX` / `CALL_RETRY2_TEX` still exist as thin wrappers over
   `_call_retry`; `backend/pipeline.py` picks the right one per format.
-- The API routes are `async def` but do blocking work (LLM calls, pdflatex,
-  LibreOffice), so one long tailor run stalls every other request.
+- Routes that touch disk or run subprocesses are plain `def` (FastAPI runs
+  them on a worker thread). An `async def` route that does blocking work
+  freezes every other request, which is why edits used to hang during a
+  tailor. Keep new disk/LLM routes `def`, and keep LLM work in runs.
+- Run state is in memory: restarting the API (including `--reload` on a
+  backend save) drops in-flight runs, and the UI reports the run as lost.
 - Gitignored personal data: `backend/sessions/`, `backend/outputs/`,
   `backend/templates/`, `backend/resources/`, `backend/fields*.json`,
   `backend/sensitive_fields.json`, `.env`. The untracked `me/` folder also

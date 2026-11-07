@@ -1,6 +1,13 @@
 import { defineStore } from 'pinia'
-import { ref, watch } from 'vue'
-import type { TailorResponse, ModelsResponse, ModelInfo, CoverLetterResponse } from '../api/client'
+import { computed, ref, watch } from 'vue'
+import type {
+  TailorResponse,
+  ModelsResponse,
+  ModelInfo,
+  CoverLetterResponse,
+  RunKind,
+  RunStartResponse,
+} from '../api/client'
 import {
   tailorResume as apiTailor,
   retryTailor as apiRetry,
@@ -8,6 +15,9 @@ import {
   updateSessionAcc as apiUpdateAcc,
   updateSessionAdditionalInstructions as apiUpdateInstructions,
   generateCoverLetter as apiGenerateCl,
+  getRun as apiGetRun,
+  cancelRun as apiCancelRun,
+  getActiveRun as apiGetActiveRun,
 } from '../api/client'
 import { userTimezone } from '../utils/reservedKeys'
 import { showFlash } from '../utils/flash'
@@ -24,6 +34,29 @@ const SAVE_DEBOUNCE_MS = 1000
 /** How long a failed tailor / retry stays visible in the flash toast. */
 // KNOB-MIRROR ui.toast.durations: tailor / retry failure toast duration
 const ERROR_FLASH_MS = 8000
+
+/** How often an active run's status is polled. */
+// KNOB ui.run_poll: poll interval for background runs, and how many failed polls in a row count as "lost"
+const RUN_POLL_MS = 750
+const RUN_POLL_MAX_FAILURES = 10
+
+/** A tailor / retry / cover-letter run the UI is currently following. */
+export interface ActiveRun {
+  id: string
+  kind: RunKind
+  sessionId: string
+  stage: string
+  /** Date.now() when the run started (server elapsed time on re-attach). */
+  startedAt: number
+}
+
+/** How a followed run ended, from the caller's point of view. */
+type RunOutcome<T> =
+  | { status: 'succeeded'; result: T }
+  /** Cancelled (here or on the server), or no longer followed (session switch). */
+  | { status: 'dropped' }
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 export const usePipelineStore = defineStore('pipeline', () => {
   /* ── config ─────────────────────────────────────────────────────── */
@@ -49,10 +82,52 @@ export const usePipelineStore = defineStore('pipeline', () => {
   /* ── ui prefs ───────────────────────────────────────────────────── */
   // KNOB ui.quick_label.default: Quick label checkbox starts on
   const quickLabel = ref(true)
+  const completionSoundsMuted = ref(false)
+  const playingCompletionSounds = new Set<HTMLAudioElement>()
+
+  function toggleCompletionSounds() {
+    completionSoundsMuted.value = !completionSoundsMuted.value
+    if (!completionSoundsMuted.value) return
+    for (const sound of playingCompletionSounds) sound.pause()
+    playingCompletionSounds.clear()
+  }
+
+  function playCompletionSound(filename: string) {
+    if (completionSoundsMuted.value) return
+    const sound = new Audio(`${import.meta.env.BASE_URL}${filename}`)
+    playingCompletionSounds.add(sound)
+    const releaseSound = () => playingCompletionSounds.delete(sound)
+    sound.addEventListener('ended', releaseSound, { once: true })
+    sound.addEventListener('error', releaseSound, { once: true })
+    void sound.play().catch(releaseSound)
+  }
 
   /* ── pipeline state ─────────────────────────────────────────────── */
-  const isTailoring = ref(false)
-  const isRetrying = ref(false)
+  /** The one run this tab follows. Clearing it (cancel, session switch)
+   * makes every in-flight poll for that run drop its reply. */
+  const activeRun = ref<ActiveRun | null>(null)
+  const isTailoring = computed(() => activeRun.value?.kind === 'tailor')
+  const isRetrying = computed(() => activeRun.value?.kind === 'retry')
+  const isGeneratingCl = computed(() => activeRun.value?.kind === 'cover_letter')
+  const isRunning = computed(() => activeRun.value !== null)
+  /** Ticks once a second while a run is active, for the elapsed-time label. */
+  const now = ref(Date.now())
+  let _tick: ReturnType<typeof setInterval> | null = null
+  watch(isRunning, (running) => {
+    if (running && !_tick) {
+      now.value = Date.now()
+      _tick = setInterval(() => { now.value = Date.now() }, 1000)
+    } else if (!running && _tick) {
+      clearInterval(_tick)
+      _tick = null
+    }
+  })
+  /** e.g. "0:42" since the active run started. */
+  const runElapsed = computed(() => {
+    if (!activeRun.value) return ''
+    const s = Math.max(0, Math.floor((now.value - activeRun.value.startedAt) / 1000))
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+  })
   const latestOutput = ref<TailorResponse | null>(null)
   const error = ref<string | null>(null)
 
@@ -62,7 +137,6 @@ export const usePipelineStore = defineStore('pipeline', () => {
   const autoGenCl = ref(true)
   /** CoverLetter-Page-Constraints (docx/tex uploads only; txt has no pages). Defaults to 1. */
   const clPages = ref<number | null>(DEFAULT_PAGES)
-  const isGeneratingCl = ref(false)
   const latestClOutput = ref<CoverLetterResponse | null>(null)
   const clError = ref<string | null>(null)
 
@@ -152,64 +226,215 @@ export const usePipelineStore = defineStore('pipeline', () => {
     }
   }
 
-  async function tailor() {
-    const session = useSessionStore()
-    if (!session.sessionId) return
-    if (isGeneratingCl.value) return // two-way blocking with CL generation
-    error.value = null
-    isTailoring.value = true
+  /* ── background runs ─────────────────────────────────────────────── */
+
+  /** Follow run *id* until it ends. Returns 'dropped' as soon as this tab
+   * stops following it (Cancel, session switch, or a newer run): any reply
+   * for a run that is no longer `activeRun` is ignored. Throws on failure. */
+  async function _follow<T>(id: string): Promise<RunOutcome<T>> {
+    const following = () => activeRun.value?.id === id
+    let failures = 0
+    while (true) {
+      await sleep(RUN_POLL_MS)
+      if (!following()) return { status: 'dropped' }
+      let st
+      try {
+        st = await apiGetRun<T>(id)
+        failures = 0
+      } catch (e: unknown) {
+        if (!following()) return { status: 'dropped' }
+        const msg = e instanceof Error ? e.message : String(e)
+        // 404: the server forgot the run (restart / --reload).
+        if (msg.startsWith('404') || ++failures >= RUN_POLL_MAX_FAILURES) {
+          activeRun.value = null
+          throw new Error(
+            'Lost track of the run (the API server may have restarted). ' +
+            'Check the session history or run it again.',
+          )
+        }
+        continue
+      }
+      if (!following()) return { status: 'dropped' }
+      activeRun.value = { ...activeRun.value!, stage: st.stage }
+      if (st.status === 'succeeded') {
+        activeRun.value = null
+        return { status: 'succeeded', result: st.result as T }
+      }
+      if (st.status === 'cancelled') {
+        activeRun.value = null
+        return { status: 'dropped' }
+      }
+      if (st.status === 'failed') {
+        activeRun.value = null
+        throw new Error(`${st.error_code ?? 500}: ${st.error ?? 'Run failed'}`)
+      }
+    }
+  }
+
+  /** Start a run via *start* and follow it to the end. */
+  async function _run<T>(
+    kind: RunKind,
+    sessionId: string,
+    start: () => Promise<RunStartResponse>,
+  ): Promise<RunOutcome<T>> {
+    // Claim the slot before the request so double clicks can't start two.
+    const pendingId = `pending-${Date.now()}`
+    activeRun.value = { id: pendingId, kind, sessionId, stage: 'Starting', startedAt: Date.now() }
+    let started: RunStartResponse
+    try {
+      started = await start()
+    } catch (e) {
+      if (activeRun.value?.id === pendingId) activeRun.value = null
+      throw e
+    }
+    if (activeRun.value?.id !== pendingId) {
+      // Cancelled (or session switched) while the start request was in flight.
+      void _sendCancel(started.run_id)
+      return { status: 'dropped' }
+    }
+    activeRun.value = { ...activeRun.value, id: started.run_id }
+    return _follow<T>(started.run_id)
+  }
+
+  /** Tell the server to cancel *runId*; retries a few times. Returns
+   * whether the run had already saved its result (`late`). */
+  async function _sendCancel(runId: string): Promise<boolean> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const res = await apiCancelRun(runId)
+        return res.late
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : String(e)
+        if (msg.startsWith('404')) return false
+        await sleep(500 * (attempt + 1))
+      }
+    }
+    console.error('Could not reach the server to cancel run', runId)
+    return false
+  }
+
+  /** Cancel the followed run. The UI frees up at once; the server drops the
+   * run's result when it comes back (credits already spent are not refunded). */
+  async function cancelRun() {
+    const run = activeRun.value
+    if (!run) return
+    activeRun.value = null
+    if (run.id.startsWith('pending-')) return // _run cancels it once the id arrives
+    const late = await _sendCancel(run.id)
+    if (late) {
+      showFlash(
+        'The run had already finished; its result was saved to the session ' +
+        'history but is not shown.',
+        'warning',
+        ERROR_FLASH_MS,
+      )
+    } else {
+      showFlash('Cancelled. Edit away and run again when ready.', 'info')
+    }
+  }
+
+  /** Stop following the current run without cancelling it (session switch):
+   * it keeps going on the server and saves to its own session. */
+  function detachRun() {
+    activeRun.value = null
+  }
+
+  /** Re-attach to *sessionId*'s in-flight run (after reload or switching
+   * back), so its Cancel button and result show up again. */
+  async function reattachRun(sessionId: string) {
+    if (activeRun.value) return
+    let st
+    try {
+      st = await apiGetActiveRun(sessionId)
+    } catch {
+      return
+    }
+    if (!st || activeRun.value || useSessionStore().sessionId !== sessionId) return
+    activeRun.value = {
+      id: st.run_id,
+      kind: st.kind,
+      sessionId,
+      stage: st.stage,
+      startedAt: Date.now() - st.elapsed_s * 1000,
+    }
+    if (st.kind === 'cover_letter') {
+      await _finishCoverLetter(_follow<CoverLetterResponse>(st.run_id))
+    } else {
+      await _finishResume(_follow<TailorResponse>(st.run_id))
+    }
+  }
+
+  async function _finishResume(outcome: Promise<RunOutcome<TailorResponse>>) {
     let ok = false
     try {
-      latestOutput.value = await apiTailor({
-        session_id: session.sessionId,
-        job_posting: jobPosting.value,
-        acc: acc.value,
-        additional_instructions: additionalInstructions.value,
-        final_instructions: finalInstructions.value,
-        model: model.value || undefined,
-        moddeg: moddeg.value,
-        faux: faux.value,
-        pages: pages.value,
-        timezone: userTimezone(),
-      })
-      ok = true
+      const res = await outcome
+      if (res.status === 'succeeded') {
+        latestOutput.value = res.result
+        ok = true
+      }
     } catch (e: unknown) {
       error.value = e instanceof Error ? e.message : String(e)
       showFlash(error.value, 'error', ERROR_FLASH_MS)
-    } finally {
-      isTailoring.value = false
     }
     if (ok) await _afterResumeOutput()
   }
 
+  async function _finishCoverLetter(outcome: Promise<RunOutcome<CoverLetterResponse>>) {
+    const session = useSessionStore()
+    try {
+      const res = await outcome
+      if (res.status === 'succeeded') {
+        latestClOutput.value = res.result
+        playCompletionSound('samsung_nofitication.mp3')
+        await session.refreshCoverLetter().catch(() => {})
+      }
+    } catch (e: unknown) {
+      clError.value = e instanceof Error ? e.message : String(e)
+    }
+  }
+
+  async function tailor() {
+    const session = useSessionStore()
+    const sessionId = session.sessionId
+    if (!sessionId || activeRun.value) return // one run at a time
+    error.value = null
+    // Every field is captured now: edits made while the run works only
+    // affect the next run.
+    const body = {
+      session_id: sessionId,
+      job_posting: jobPosting.value,
+      acc: acc.value,
+      additional_instructions: additionalInstructions.value,
+      final_instructions: finalInstructions.value,
+      model: model.value || undefined,
+      moddeg: moddeg.value,
+      faux: faux.value,
+      pages: pages.value,
+      timezone: userTimezone(),
+    }
+    await _finishResume(_run<TailorResponse>('tailor', sessionId, () => apiTailor(body)))
+  }
+
   async function retry() {
     const session = useSessionStore()
-    if (!session.sessionId || !latestOutput.value) return
-    if (isGeneratingCl.value) return // two-way blocking with CL generation
+    const sessionId = session.sessionId
+    if (!sessionId || !latestOutput.value || activeRun.value) return
     error.value = null
-    isRetrying.value = true
-    let ok = false
-    try {
-      latestOutput.value = await apiRetry(
-        session.sessionId,
-        latestOutput.value.output_id,
-        userTimezone(),
-        additionalInstructions.value,
-        finalInstructions.value,
-      )
-      ok = true
-    } catch (e: unknown) {
-      error.value = e instanceof Error ? e.message : String(e)
-      showFlash(error.value, 'error', ERROR_FLASH_MS)
-    } finally {
-      isRetrying.value = false
-    }
-    if (ok) await _afterResumeOutput()
+    const outputId = latestOutput.value.output_id
+    const tz = userTimezone()
+    const addl = additionalInstructions.value
+    const fin = finalInstructions.value
+    await _finishResume(_run<TailorResponse>('retry', sessionId, () =>
+      apiRetry(sessionId, outputId, tz, addl, fin),
+    ))
   }
 
   /** Every fresh resume output makes an existing CL stale; with the
    * Auto-Generate checkbox on, a new CL run starts immediately. */
   async function _afterResumeOutput() {
+    if (latestOutput.value && !latestOutput.value.render_error) {
+      playCompletionSound('iphone_notification.mp3')
+    }
     if (latestClOutput.value) {
       latestClOutput.value = { ...latestClOutput.value, stale: true }
     }
@@ -222,33 +447,28 @@ export const usePipelineStore = defineStore('pipeline', () => {
 
   async function generateCoverLetter() {
     const session = useSessionStore()
-    if (!session.sessionId || !latestOutput.value) return
-    if (isTailoring.value || isRetrying.value || isGeneratingCl.value) return
+    const sessionId = session.sessionId
+    if (!sessionId || !latestOutput.value) return
+    if (activeRun.value) return // one run at a time (resume and CL are exclusive)
     if (latestOutput.value.render_error) return
     clError.value = null
-    isGeneratingCl.value = true
-    try {
-      // Page constraints only apply to paged CL uploads (docx/tex) — the
-      // freeform fallback and txt uploads have no pages.
-      const clFmt = session.coverLetter?.uploaded ? session.coverLetter.file_format : 'txt'
-      const effPages = clFmt === 'docx' || clFmt === 'tex' ? clPages.value : null
-      latestClOutput.value = await apiGenerateCl(
-        session.sessionId,
-        latestOutput.value.output_id,
-        effPages,
-        userTimezone(),
-        additionalInstructions.value,
-        finalInstructions.value,
-      )
-      await session.refreshCoverLetter().catch(() => {})
-    } catch (e: unknown) {
-      clError.value = e instanceof Error ? e.message : String(e)
-    } finally {
-      isGeneratingCl.value = false
-    }
+    // Page constraints only apply to paged CL uploads (docx/tex) — the
+    // freeform fallback and txt uploads have no pages.
+    const clFmt = session.coverLetter?.uploaded ? session.coverLetter.file_format : 'txt'
+    const effPages = clFmt === 'docx' || clFmt === 'tex' ? clPages.value : null
+    const outputId = latestOutput.value.output_id
+    const tz = userTimezone()
+    const addl = additionalInstructions.value
+    const fin = finalInstructions.value
+    await _finishCoverLetter(_run<CoverLetterResponse>('cover_letter', sessionId, () =>
+      apiGenerateCl(sessionId, outputId, effPages, tz, addl, fin),
+    ))
   }
 
   function reset() {
+    // Session switch / home: stop following, but let the run finish and save
+    // to its own session (re-attached if you come back while it runs).
+    detachRun()
     latestOutput.value = null
     error.value = null
     jobPosting.value = ''
@@ -274,8 +494,15 @@ export const usePipelineStore = defineStore('pipeline', () => {
     replaceAdditionalInstructions,
     flushAdditionalInstructions,
     quickLabel,
+    completionSoundsMuted,
+    toggleCompletionSounds,
+    activeRun,
+    isRunning,
+    runElapsed,
     isTailoring,
     isRetrying,
+    cancelRun,
+    reattachRun,
     latestOutput,
     error,
     autoGenCl,

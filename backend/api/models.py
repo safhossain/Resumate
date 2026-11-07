@@ -268,3 +268,28 @@ class ModelInfo(BaseModel):
 class ModelsResponse(BaseModel):
     models: list[ModelInfo]
     default_model: str
+
+
+# ── background runs (see backend/api/runs.py) ──────────────────────
+
+
+class RunStartResponse(BaseModel):
+    """Returned (HTTP 202) by /tailor, /retry and /cover-letter/generate."""
+    run_id: str
+    kind: str  # "tailor" | "retry" | "cover_letter"
+    status: str
+
+
+class RunStatusResponse(BaseModel):
+    run_id: str
+    session_id: str
+    kind: str
+    # "running" | "committing" | "succeeded" | "failed" | "cancelled"
+    status: str
+    stage: str  # human-readable current step, e.g. "Calling claude/opus-5"
+    elapsed_s: float
+    # TailorResponse (tailor/retry) or CoverLetterResponse once succeeded.
+    result: Optional[dict] = None
+    error: Optional[str] = None
+    error_code: Optional[int] = None  # HTTP-style code of the failure (502 = LLM)
+    late: bool = False  # cancel only: the run had already saved its result
