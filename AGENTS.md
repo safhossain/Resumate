@@ -147,8 +147,10 @@ python -m backend.main -h           # CLI help; `examples` prints usage examples
   per session (409 otherwise). A run works only from a snapshot taken at the
   click (its own template copy in `sessions/<id>/runs/<run_id>/`, which also
   holds its outputs) and writes to the session only inside `ctx.commit(...)`.
-  Call `ctx.checkpoint(stage)` between slow steps so Cancel can stop it there;
-  `RunCancelled` is a `BaseException` so `except Exception` never swallows it.
+  Call `ctx.checkpoint(stage)` between slow steps so Cancel can stop it there
+  (pass `llm=True` on the one right before an LLM call, so a cancelled run can
+  report the reply it threw away as `ignored_replies`); `RunCancelled` is a
+  `BaseException` so `except Exception` never swallows it.
   Cancel (`POST /runs/{id}/cancel`) frees the session at once; the cancelled
   thread exits at its next checkpoint and its folder is deleted.
 

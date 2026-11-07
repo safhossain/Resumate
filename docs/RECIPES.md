@@ -142,7 +142,8 @@ Reserved keys are always sensitive and get a computed value at render time.
    `start_snapshot_run(session_id, kind, prepare)`. `prepare(workdir)`
    snapshots what the run needs (e.g. `snapshot_template`) and returns the
    pipeline function. In the pipeline call `ctx.checkpoint("Stage label")`
-   before and after every slow step, wrap provider errors with `_llm_or_502`,
+   before and after every slow step (`llm=True` on the checkpoint right before
+   an LLM call, so ignored replies on cancel are counted), wrap provider errors with `_llm_or_502`,
    write outputs into `ctx.workdir`, and persist only inside
    `ctx.commit(...)`. Add the kind to `RunKind` in `client.ts`.
 6. Frontend: a typed function in `client.ts`, called from a store. For runs,

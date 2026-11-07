@@ -1,5 +1,24 @@
-# Vue 3 + TypeScript + Vite
+# Resumate webapp (frontend)
 
-This template should help get you started developing with Vue 3 and TypeScript in Vite. The template uses Vue 3 `<script setup>` SFCs, check out the [script setup docs](https://v3.vuejs.org/api/sfc-script-setup.html#sfc-script-setup) to learn more.
+Vue 3 + TypeScript + Pinia + Tailwind 4, built with Vite. It talks to the
+FastAPI backend in `backend/api/` through the Vite proxy (`/api` ->
+`http://127.0.0.1:8000`).
 
-Learn more about the recommended Project Setup and IDE Support in the [Vue Docs TypeScript Guide](https://vuejs.org/guide/typescript/overview.html#project-setup).
+Run both together from the repo root with `npm run dev` (activate the project
+venv first); see the root [`README.md`](../../README.md). Type-check with
+`npx vue-tsc -b` in this folder.
+
+## Where things live
+
+- `src/api/client.ts`: typed fetch client (sessions, placeholders, runs).
+- `src/stores/session.ts`: the open session, its placeholders and the active
+  document (resume or cover letter).
+- `src/stores/pipeline.ts`: model and run settings, plus the one run this tab
+  follows (`activeRun`): start, poll, cancel, re-attach, and the "cancelled
+  reply ignored" popup.
+- `src/components/`: `TopBar` (settings, Tailor / Cancel, mute),
+  `DocumentViewer` (highlighting), `PlaceholderList`, `SessionPanel`,
+  `CoverLetterPanel`, `JobPostingPanel`, `OutputPanel`, `FlashToast`.
+
+Design notes for agents: [`AGENTS.md`](../../AGENTS.md) and
+`.cursor/rules/webapp-*.mdc`.
