@@ -11,8 +11,9 @@ Every recipe ends the same way:
 4. Update the `.cursor/rules/*.mdc` file that describes the area (see the
    docs map in `AGENTS.md`).
 
-For the `feature/llm-pipeline-rework` handoff, rule-file updates are explicitly
-deferred until requested; keep README, AGENTS and this file current meanwhile.
+The original pipeline-rework handoff deferred broad rule-file updates. The
+conservative page-fit continuation updates the page-limit, MBP and
+current-context rules; other rule-file refreshes remain deferred.
 
 ## Pipeline contracts to preserve
 
@@ -23,8 +24,8 @@ Payloads use `payload_json`, and prompt slots use `@@NAME@@` + `.replace()`.
 | Call | LLM reply | Orchestration |
 |---|---|---|
 | Resume `CALL` | Full `placeholders`, `key_words_identified`, `changes_summary` | `LLM_O` + `build_response_schema`; webapp sends decluttered posting, unsummarized/redacted ACC and a soft page target, with no pre-render |
-| Resume `RETRY` | `edits: [{key, value}]`, `changes_summary` | `build_retry_schema` restricts keys; local merge returns the full map as `RETRY_O`. Gets skeleton, current values, layout, target, content brief and key words |
-| Resume `KEYWORD_REPAIR` | Same edit schema | Only terms lost by a page-fit edit that now fits; longer values are discarded and the rendered repair must still fit |
+| Resume `RETRY` | `edits: [{key, value}]`, `changes_summary` | `build_retry_schema` restricts keys; local merge/guards return the full map as `RETRY_O`. Gets skeleton, current values, layout, target, content brief, key words and template-derived removal eligibility |
+| Resume `KEYWORD_REPAIR` | Same edit schema | Only terms lost by a page-fit edit that now fits; longer or deletion edits are discarded and the rendered repair must still fit |
 | `DECLUTTER` | `company`, `role`, `posting` | `POSTING_CALL.py`; delete boilerplate only. Webapp caches through earlier session outputs for the exact raw posting; failure falls back to raw |
 | `CL_CALL_TEMPLATE` | Applicable `placeholders`, `tables`, `actions`, plus `changes_summary` | `build_template_schema`; requirement tables use variable-length row lists rather than fixed cell placeholders |
 | `CL_CALL_FREEFORM` | `cover_letter_text`, `changes_summary` | `FREEFORM_SCHEMA`; TXT, no page-fit loop |
@@ -38,6 +39,36 @@ repair and page-count acceptance; a repair is folded into that retry's stage.
 CL strip-list repair is likewise folded into the initial stage, with notes in
 `checks`. Diff snapshots represent accepted values, including local fixes.
 
+Resume deletion eligibility comes from `RemovalPolicy` and
+`build_removal_policy` in `parsers_and_generators/resume_entries.py`. Known
+DOCX list/literal-bullet structures and TeX `\resumeItem` scopes identify
+whole-bullet keys and entry groups. Fixed substantive bullets count toward
+each group's retained minimum. Unknown structure, partial selections and TXT
+authorize no deletion. Nested DOCX table bullets are also ineligible because
+the renderer does not delete them. Partial-token bullets do not count as fixed
+survivors: an older output may already have removed their entire paragraph.
+`guard_removals` rejects blank/unsafe removals and
+orphaned entries in the initial `CALL` too; it is not just a prompt rule.
+
+The first resume retry must shorten only. A later retry, while still over
+target, may newly delete at most one eligible bullet and must retain at
+least one substantive bullet in each entry. Prefer two for recent/relevant
+entries in the prompt. Keyword repair cannot delete. In the webapp,
+`_page_fit_edit` tries re-rendering a fitting candidate with its newly deleted
+bullet restored and keeps the restoration only if it still fits. Preserve
+the accepted values/artifact together in snapshots and diffs.
+
+Already-removed sentinel keys stay out of the `RETRY` and `KEYWORD_REPAIR`
+editable sets. A missing previous page count is remeasured; preserve `None`
+when measurement remains unavailable, rather than inventing overflow that
+would authorize deletion.
+
+For layout changes, use `visual_lines.py`'s observed n-to-n-1 estimates and
+short-tail ranking for both bullets and paragraphs. All tiers remain
+shortening candidates. Do not turn last-page line counts into mandatory
+deletions, assume an estimate guarantees a saved line, or add an extra-line
+margin. Fuzzy PDF matching never replaces template-derived removal policy.
+
 Four choices are saved in `model_prefs`: `resume`, `resume_retry`, `cl`,
 `cl_retry`. An empty retry choice inherits its writing model; an empty CL
 choice inherits the source resume output's model. Resume declutter and
@@ -48,9 +79,10 @@ calls separate, and other providers currently ignore it.
 
 The CLI uses `CALL_RETRY*` -> `_retry_from_payload` -> `RETRY` compatibility
 wrappers. It retains an informational pre-render and one model; no baseline
-budgets reach the first call. A separate CLI retry-model flag, declutter and
-keyword orchestration are deferred, so a webapp change does not imply CLI
-parity.
+budgets reach the first call. It shares the structural removal guards and
+conservative retry prompts, but restoration after a fitting deletion remains
+webapp-only. A separate CLI retry-model flag, declutter and keyword
+orchestration are deferred, so a webapp change does not imply CLI parity.
 
 ## Add or retire a model
 
@@ -149,7 +181,8 @@ object level. Do not add first-call metadata to an edit schema automatically.
 2. `LLM_CALL.py`: update `build_response_schema` + `SYSTEM_PROMPT` for initial
    output, or `build_retry_schema` + `RETRY_SYSTEM` for edits. The retry schema
    is also used by `KEYWORD_REPAIR`, so consider that caller explicitly.
-   Preserve `merge_edits`, locked-key filtering and repair length checks.
+   Preserve `merge_edits`, locked-key filtering, `guard_removals` and repair
+   length checks. Keep template-derived policy available at every call site.
 3. Cover letters: update only applicable schemas/prompts and return-value
    normalization in `COVER_LETTER_CALL.py`: `build_template_schema`,
    `FREEFORM_SCHEMA`, `build_retry_schema`, or the inline `CL_REPAIR` schema.
@@ -174,6 +207,13 @@ mapping together. For a page-fit/repair change, check both a kept repair and a
 discarded repair; for a new persisted field, check an older session/output
 where it is absent. A mocked LLM can exercise these paths without exposing
 personal documents or spending provider credits.
+
+For conservative page-fit behavior, use `scripts/check_visual_line_targets.py`,
+`scripts/check_resume_entries.py` and `scripts/check_page_fit_policy.py` in
+the project venv. Include first-pass deletion rejection, later single-bullet
+limits, fixed-bullet group counts, unknown/partial templates, retained entry
+content, and both accepted and rejected restoration renders. Do not label
+these checks as passed until they have actually run.
 
 ## Add a reserved placeholder key
 

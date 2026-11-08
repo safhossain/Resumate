@@ -23,7 +23,8 @@ load_dotenv()
 # key                     in      out     docs
 # claude/opus-5           $5      $25     https://platform.claude.com/docs/en/about-claude/pricing
 # claude/sonnet-5         $2      $10     https://platform.claude.com/docs/en/about-claude/pricing
-# claude/haiku-4.5        $1      $5      https://platform.claude.com/docs/en/about-claude/pricing
+# claude/haiku-4.5        $1      $5      https://platform.claude.com/docs/en/about-claude/pricing (legacy)
+# claude/haiku-5.5        $0.10   $0.50   https://platform.claude.com/docs/en/models/haiku-5-5/overview (<=100k)
 # openai/gpt-6-astra      $10     $50     https://developers.openai.com/api/docs/models
 # openai/gpt-5.6-terra    $2      $12     https://developers.openai.com/api/docs/models
 # openai/gpt-5.6-luna     $0.20   $1.20   https://developers.openai.com/api/docs/models
@@ -57,8 +58,8 @@ CLAUDE_MAX_TOKENS = 16_000
 # (`"thinking": "adaptive"` below). Lower effort scales thinking down for this
 # one-shot JSON rewrite. We deliberately do NOT send thinking={type:"disabled"}:
 # Opus 5 rejects it above effort "high" and Anthropic warns that Opus 5 with
-# thinking off can leak internal tags into text. Haiku 4.5 is extended-thinking
-# only (off by default; `adaptive` -> 400), so it gets no thinking/effort config.
+# thinking off can leak internal tags into text. Haiku 5.5 supports adaptive
+# thinking, so it receives the same per-call effort configuration.
 # KNOB llm.claude.effort: fallback effort for adaptive-thinking Claude models when a call names none
 CLAUDE_ADAPTIVE_EFFORT = "low"
 
@@ -73,6 +74,7 @@ MODELS: dict[str, dict] = {
     "claude/opus-5":          {"provider": "claude",   "model_id": "claude-opus-5",            "tier": "high",   "thinking": "adaptive"},
     "claude/sonnet-5":        {"provider": "claude",   "model_id": "claude-sonnet-5",          "tier": "medium", "thinking": "adaptive"},
     "claude/haiku-4.5":       {"provider": "claude",   "model_id": "claude-haiku-4-5",         "tier": "light"},
+    "claude/haiku-5.5":       {"provider": "claude",   "model_id": "claude-haiku-5-5",         "tier": "light",  "thinking": "adaptive"},
     "openai/gpt-6-astra":     {"provider": "openai",   "model_id": "gpt-6-astra",              "tier": "high"},
     "openai/gpt-5.6-terra":   {"provider": "openai",   "model_id": "gpt-5.6-terra",            "tier": "medium"},
     "openai/gpt-5.6-luna":    {"provider": "openai",   "model_id": "gpt-5.6-luna",             "tier": "light"},
@@ -151,11 +153,11 @@ def _claude_kwargs(
 ) -> dict:
     """Build ``messages.create`` kwargs with per-model thinking/effort settings.
 
-    * Adaptive-thinking models (Opus 5 / Sonnet 5): thinking stays on (their
+    * Adaptive-thinking models (Opus 5 / Sonnet 5 / Haiku 5.5): thinking stays on (their
       default) but effort is lowered to ``CLAUDE_ADAPTIVE_EFFORT`` so it does not
       eat the output budget on a one-shot JSON rewrite.
-    * Extended-only models (Haiku 4.5): no thinking/effort keys at all --
-      thinking is off by default there and ``effort``/``adaptive`` are rejected.
+    * Haiku 4.5 used extended thinking only and rejected adaptive/effort keys.
+      Haiku 5.5 supports adaptive thinking and is marked accordingly in MODELS.
     """
     kwargs: dict = {
         "model": model_id,

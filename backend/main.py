@@ -26,6 +26,7 @@ from backend.parsers_and_generators.file_type_txt_j2 import TXTf
 from backend.parsers_and_generators.file_type_tex_j2 import J2f
 from backend.parsers_and_generators.file_type_docx import DOCXf
 from backend.parsers_and_generators.file_type_pdf import PDFf
+from backend.parsers_and_generators.resume_entries import build_removal_policy
 
 # KNOB cli.paths: CLI inputs/outputs: template dir, fields.json, postings, ACC, sensitive fields, outputs
 GATEWAY_DIR       = Path(__file__).resolve().parent
@@ -139,6 +140,9 @@ def main(
 
     ft = Handler(RESUME_PATH, OUTPUT_DIR)
     FULL_RESUME_STR = ft.get_resume_str()
+    removal_policy = build_removal_policy(
+        RESUME_PATH, "tex" if Handler is J2f else "docx" if Handler is DOCXf else "txt", fields,
+    )
 
     # Merge sensitive fields + LLM-modified placeholders, then resolve
     # recursive {{ PLACEHOLDER }} references before passing to Jinja2
@@ -197,6 +201,7 @@ def main(
             llm_response: LLM_O = CALL(
                 payload, model=model, page_hint=page_hint_for_llm,
                 file_format="tex" if Handler is J2f else None,
+                removal_policy=removal_policy,
             )
             mod_fields   = llm_response["placeholders"]
             changes_made = llm_response.get("changes_summary", "")
@@ -279,6 +284,7 @@ def main(
 
                 llm_retry: LLM_O = first_retry_fn(Handler)(
                     retry_payload,
+                    removal_policy=removal_policy,
                     actual_pages=actual_pages,
                     target_pages=pages,
                     last_page_fill_pct=fill_pct,
@@ -380,6 +386,7 @@ def main(
 
                             llm_retry2: LLM_O = second_retry_fn(Handler)(
                                 second_retry_payload,
+                                removal_policy=removal_policy,
                                 actual_pages=retry_pages,
                                 target_pages=pages,
                                 last_page_fill_pct=retry_fill_pct,

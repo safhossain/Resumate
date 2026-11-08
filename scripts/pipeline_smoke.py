@@ -195,8 +195,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", action="store_true", help="Make at most eight real provider calls with synthetic inputs")
     parser.add_argument("--model", help="Resume model key (default: application's default)")
-    parser.add_argument("--retry-model", default="claude/haiku-4.5", help="Resume retry and declutter model key")
-    parser.add_argument("--cl-model", default="claude/haiku-4.5", help="Letter and letter retry model key")
+    parser.add_argument("--retry-model", default="claude/haiku-5.5", help="Resume retry and declutter model key")
+    parser.add_argument("--cl-model", default="claude/haiku-5.5", help="Letter and letter retry model key")
     args = parser.parse_args()
     from backend.api import session_store
     workdir = Path(tempfile.mkdtemp(prefix="resumate-pipeline-check-")).resolve()

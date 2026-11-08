@@ -36,6 +36,7 @@ from backend.parsers_and_generators.brace_utils import (
 from backend.parsers_and_generators.file_type_docx import DOCXf
 from backend.parsers_and_generators.file_type_tex_j2 import J2f
 from backend.parsers_and_generators.file_type_txt_j2 import TXTf
+from backend.parsers_and_generators.resume_entries import build_removal_policy
 from backend.sensitive_scan import scrub_acc
 
 from ..reserved_placeholders import RESERVED_SENSITIVE_KEYS
@@ -573,6 +574,7 @@ def _page_fit_edit(
     """
     ctx.checkpoint("Analyzing layout for the page-fit edit")
     mbp = analyze_for(_handler_class(fmt), rendered_path, fields_before)
+    removal_policy = build_removal_policy(template_path, fmt, fields_before)
     ctx.checkpoint(f"Page-fit edit: calling {model}", llm=True)
     resp = _llm_or_502(
         label, RETRY,
@@ -582,6 +584,7 @@ def _page_fit_edit(
         target_pages=pages,
         last_page_fill_pct=pi["last_page_fill_pct"],
         mbp_analysis=mbp,
+        removal_policy=removal_policy,
         attempt=attempt,
         target=target,
         content_brief=content_brief,
@@ -603,6 +606,29 @@ def _page_fit_edit(
     ctx.checkpoint("Checking page count")
     new_pi = _check_pages(output_path, fmt)
     summary = resp.get("changes_summary", "")
+
+    # A deletion can overshoot the page target when other edits saved enough.
+    # Try restoring its prior evidence; retain only a verified fitting render.
+    # RETRY permits at most one new deletion, so this costs at most one render.
+    deleted = [k for k, v in new_fields.items()
+               if v == REMOVE_SENTINEL and fields_before.get(k) != REMOVE_SENTINEL]
+    if new_pi and new_pi["page_count"] <= pages:
+        for index, key in enumerate(deleted):
+            ctx.checkpoint("Checking whether a removed bullet can be kept")
+            restored_fields = {**new_fields, key: fields_before[key]}
+            try:
+                restored_path = _handler_for(fmt, template_path, out_dir).post_llm_process(
+                    build_context(restored_fields, sensitive_fields),
+                    metadata={**metadata, "suffix": f"{metadata.get('suffix', '')}_restore{index + 1}"},
+                )
+                ctx.checkpoint("Checking page count with the bullet restored")
+                restored_pi = _check_pages(restored_path, fmt)
+            except Exception as exc:  # optional restoration keeps the known render on failure
+                print(f"BULLET RESTORATION FAILED [{label}]: {exc}")
+                continue
+            if restored_pi and restored_pi["page_count"] <= pages:
+                new_fields, output_path, new_pi = restored_fields, restored_path, restored_pi
+                summary = (summary + f" Kept {key} after rendering confirmed it still fits.").strip()
 
     lost = dropped_keywords(keywords, fields_before, new_fields) if keywords else []
     if lost and new_pi and new_pi["page_count"] <= pages:
@@ -717,6 +743,7 @@ def _tailor_pipeline(
     handler = _handler_for(fmt, template_path, out_dir)
     handler_cls = _handler_class(fmt)
     full_resume = handler.get_resume_str()
+    removal_policy = build_removal_policy(template_path, fmt, fields)
 
     # KNOB-MIRROR moddeg.default: fallback for an unknown moddeg value
     mod_deg = _MOD_DEG_MAP.get(req.moddeg, MOD_DEG.LOW)
@@ -749,6 +776,7 @@ def _tailor_pipeline(
         model=model,
         page_hint=page_hint,
         file_format=fmt,
+        removal_policy=removal_policy,
         additional_instructions=req.additional_instructions,
         final_instructions=req.final_instructions,
     )
@@ -1116,7 +1144,11 @@ def _retry_pipeline(
     full_resume = handler.get_resume_str()
 
     prev_pi = prev_output.get("page_info") or {}
-    actual = prev_pi.get("page_count", 2)
+    if prev_pi.get("page_count") is None:
+        ctx.checkpoint("Measuring the previous output before retrying")
+        prev_pi = _check_pages(Path(prev_output["file_path"]), fmt) or {}
+    # Missing measurements must not masquerade as overflow and authorize deletion.
+    actual = prev_pi.get("page_count")
     fill = prev_pi.get("last_page_fill_pct", 0.5)
     retry_number = prev_output["retry_number"] + 1
 
@@ -1192,7 +1224,7 @@ def _retry_pipeline(
 
     _manual_retry_label = (
         f"Manual retry #{retry_number} "
-        f"({actual}p → target {pages}p)"
+        f"({actual if actual is not None else '?'}p → target {pages}p)"
     )
     changes_log.append(
         ChangeLogEntry(

@@ -268,9 +268,20 @@ class MbpDetail:
     last_line_chars: int
     last_line_text: str       # actual rendered text of the last visual line
     total_chars: int          # len(value) — full placeholder length
-    one_line_cap: int         # max chars that fit on 1 rendered line for this kind
+    one_line_cap: int         # legacy rough estimate for one line, not a measured limit
     chars_over: int           # total_chars - one_line_cap (clamped ≥ 0)
     tier: str                 # "A" | "B" | "C"
+    # Additive fields keep older callers constructing MbpDetail compatible.
+    # The target is one fewer line, including for elements with 3+ lines.
+    last_line_word_count: int = 0
+    target_line_count: int | None = None
+    estimated_target_chars: int | None = None
+    estimated_chars_to_cut: int | None = None
+
+    @property
+    def is_short_tail(self) -> bool:
+        """An observed one- or two-word last line, regardless of width tier."""
+        return 1 <= self.last_line_word_count <= 2
 
 
 @dataclass
@@ -293,6 +304,45 @@ class MbpAnalysis:
     @property
     def tier_c(self) -> list[MbpDetail]:
         return [d for d in self.mbp_details if d.tier == "C"]
+
+    @property
+    def short_tail_targets(self) -> list[MbpDetail]:
+        """Candidate small trims first; their actual line savings need a render."""
+        return sorted(
+            (d for d in self.mbp_details if d.is_short_tail),
+            key=lambda d: (d.last_line_chars, d.last_line_word_count, d.last_line_fill),
+        )
+
+
+def _last_line_word_count(text: str) -> int:
+    # Whitespace-separated tokens suit the extracted PDF text. Ignore lone
+    # punctuation; keep compounds, URLs and technical terms as single words.
+    return sum(any(char.isalnum() for char in token) for token in text.split())
+
+
+def _one_fewer_line_estimate(elem: LogicalElement, value: str) -> tuple[int | None, int | None]:
+    """Estimate a source-value length for this element to use n-1 lines.
+
+    The already rendered first n-1 lines are a better local starting point
+    than multiplying a document-wide average. Map their share of the rendered
+    text to the source value's length to tolerate escaping/normalization.
+    This is only a rewriting hint: glyph widths, word boundaries, fuzzy key
+    matches and template text mean only another render can confirm the fit.
+    Never fabricate a one-character capacity when observations are missing.
+    """
+    if not elem.is_mbp or len(value) < 2:
+        return None, None
+    lines = [" ".join(line.text.split()) for line in elem.lines]
+    lines[0] = _STRIP_BULLETS_RE.sub("", lines[0]).strip()
+    if not all(lines) or not _last_line_word_count(lines[-1]):
+        return None, None
+    retained_chars = len(" ".join(lines[:-1]))
+    rendered_chars = len(" ".join(lines))
+    if retained_chars <= 0 or rendered_chars <= retained_chars:
+        return None, None
+    target = round(len(value) * retained_chars / rendered_chars)
+    target = min(len(value) - 1, max(1, target))
+    return target, len(value) - target
 
 
 def analyze_mbps(
@@ -393,7 +443,8 @@ def analyze_mbps(
             used_keys.add(best_key)
             continue
 
-        # 1-line capacity with overhead margin for bullets
+        # Retain the old one-line estimate for existing CLI/debug callers.
+        # Retry prompts should use the local n->n-1 hints below instead.
         if elem.kind == "bullet":
             cap = max(1, int(avg_bullet) - BULLET_OVERHEAD)
         else:
@@ -401,6 +452,7 @@ def analyze_mbps(
 
         val_len = len(mod_fields[best_key])
         chars_over = max(0, val_len - cap)
+        estimated_target, estimated_cut = _one_fewer_line_estimate(elem, mod_fields[best_key])
 
         used_keys.add(best_key)
         mbp_details.append(MbpDetail(
@@ -415,6 +467,10 @@ def analyze_mbps(
             one_line_cap=cap,
             chars_over=chars_over,
             tier=tier,
+            last_line_word_count=_last_line_word_count(last.text),
+            target_line_count=elem.line_count - 1,
+            estimated_target_chars=estimated_target,
+            estimated_chars_to_cut=estimated_cut,
         ))
 
     return MbpAnalysis(

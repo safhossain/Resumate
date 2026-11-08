@@ -1,10 +1,54 @@
 # LLM pipeline rework validation
 
+## Conservative page-fit continuation: Codex + GPT-6
+
+This later continuation changes resume page fitting and structural removal
+safety. Local verification is complete. The earlier live-provider and browser
+results below describe the earlier implementation, not these changes.
+
+The continuation prioritizes one- or two-word tails in bullets and
+paragraphs, uses per-element n-to-n-1 character estimates, and treats all
+line estimates as hints rather than deletion quotas. First retries cannot
+delete. Later retries allow at most one template-authorized whole-bullet
+deletion only with a measured over-target page count, while retaining entry
+content. The webapp tries restoring newly deleted bullets after a fitting
+candidate; a restoration must also fit after rendering.
+
+Review fixes additionally exclude already-removed keys from retry and
+keyword-repair edits; remeasure missing prior page counts without inventing
+overflow; exclude partial-token bullets from fixed-survivor counts; and
+forbid deletion inside nested DOCX tables unsupported by sentinel cleanup.
+
+Final local checks, after the review fixes:
+
+- `python scripts/check_visual_line_targets.py`: 4 cases passed.
+- `python scripts/check_resume_entries.py`: 18 cases passed.
+- `python scripts/check_page_fit_policy.py`: 7 cases passed.
+- These three scripts passed all 29 focused regression cases.
+- `python scripts/pipeline_smoke.py`: the full synthetic offline check passed
+  after all review fixes.
+  The check needed approved execution outside the Windows sandbox because
+  asyncio's localhost socket-pair creation was blocked inside it.
+- `python -m py_compile` on all changed/new Python files: passed.
+- `python scripts/knobs.py --check`: passed, 69 knobs and 31 mirrors.
+- `git diff --check`: passed.
+
+User acceptance on 2026-11-08: the user confirmed that the revised resume
+output is much better and that cover-letter writing is also much better.
+The user explicitly said no further browser checks are needed for this
+continuation.
+
+This is user-reported output-quality validation. No additional agent-run
+live LLM or browser check was performed for this continuation; the local
+checks do not establish a provider or document-format matrix.
+
+## Earlier pipeline-rework verification (2026-11-08)
+
 Continued by Codex + GPT-6 on 2026-11-08, on
 `feature/llm-pipeline-rework`. These results describe the working tree, not a
 commit. No changes were committed during this verification.
 
-## Backend checks
+### Backend checks
 
 - Project-venv `python -m compileall -q backend`: passed.
 - Import of `backend.api.main`, HTTPX, and FastAPI TestClient: passed.
@@ -29,7 +73,7 @@ canaries are absent from retries, and resume-only instructions do not reach
 cover-letter calls. The offline voice guide includes an invented sensitive
 canary to exercise its redaction.
 
-## Real provider and rendering
+### Real provider and rendering
 
 The initial default-provider attempt reached Anthropic. Both
 `claude/haiku-4.5` decluttering and `claude/opus-5` tailoring were rejected
@@ -70,7 +114,7 @@ the deterministic offline check rather than paid live calls. The existing
 per-call effort values were passed to the gateway; OpenAI does not currently
 consume this override (adaptive Claude models do).
 
-## Isolation and artifacts
+### Isolation and artifacts
 
 All resumes, letters, postings, names, and email addresses were invented.
 Each check patches the session root to a new temporary directory before
@@ -95,7 +139,7 @@ are not part of the repository. These checks provide focused regression
 coverage for the rework, not a comprehensive security or document-format
 test suite.
 
-## Frontend and browser verification
+### Frontend and browser verification
 
 Continued by Codex + GPT-6. `node --test
 scripts/check_frontend_persistence.cjs` passed all seven cases, using the
@@ -143,7 +187,7 @@ Synthetic browser artifacts remain under the gitignored
 `backend/sessions/_codex_ui/`. Screenshot:
 `C:/Users/<user>/.codex/visualizations/2026/11/08/01a1ba41-ef97-7171-b279-1969086df30d/resumate-rework-desktop.jpg`.
 
-## Completion boundary
+### Completion boundary
 
 README, RECIPES, and AGENTS now describe the rework and focused verification
 commands. The gitignored handoff records this continuation. Rule files under

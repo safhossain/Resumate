@@ -26,6 +26,7 @@ from .mod_deg_examples import mod_deg_guide
 from .output_checks import fix_typography
 from backend.constants import REMOVE_SENTINEL
 from backend.loading_spinner import with_loading
+from backend.parsers_and_generators.resume_entries import RemovalPolicy, guard_removals
 
 # Anthropic flagship model. Single source of truth for CLI + webapp defaults.
 # KNOB model.default: default LLM for CLI -m, API fallbacks and the webapp dropdown
@@ -122,6 +123,8 @@ INPUT (one JSON object)
                   is your main source of evidence beyond the resume itself.
     mod_deg       How far you may move from the current wording (see MODIFICATION DEGREE).
     faux          Whether you may add facts that are in neither the resume nor the ACC.
+    removal_policy  Structurally verified bullet groups and removable keys. Only these keys
+                    may be removed; unclassified or partial placeholders must stay populated.
 
 HOW TO WORK
     1. Read the posting and decide what this employer is really screening for: the must-have
@@ -134,6 +137,8 @@ HOW TO WORK
        recruiter or a screening system finds them. Do not stuff terms where they do not belong.
     5. Leave a placeholder as it is (or lightly polished) when it already fits. Rewriting for its
        own sake is not tailoring.
+    6. Every retained job or project must keep at least one substantive evidence bullet; prefer
+       two for a current or recent role when available. Never leave a title/date with no evidence.
 
 OUTPUT (one JSON object, strict schema)
     placeholders          Every input key with its new value. No missing keys, no extra keys.
@@ -178,8 +183,8 @@ PAGE TARGET
     The finished resume must fit on @@PAGES@@ page(s). A separate pass trims it to fit after
     rendering, so focus on content and simply do not pad: values much longer than the current
     ones make that pass cut more of your work. You may set a standalone bullet placeholder to
-    exactly REMOVE_BULLETPOINT when it is clearly irrelevant to this posting; the pipeline then
-    deletes that bullet. Never do this to a heading, name, title, contact detail or summary.
+    exactly REMOVE_BULLETPOINT only when removal_policy permits it and it is clearly irrelevant.
+    Never remove a group's last substantive bullet, or a heading, title, contact detail or summary.
 """
 
 
@@ -280,6 +285,7 @@ def CALL(
     file_format: str | None = None,
     additional_instructions: str | None = None,
     final_instructions: str | None = None,
+    removal_policy: RemovalPolicy | None = None,
 ) -> LLM_O:
     """First tailoring call. Returns ``{placeholders, key_words_identified, changes_summary}``.
 
@@ -301,7 +307,10 @@ def CALL(
     )
     resp = ask_json(
         selected,
-        append_user_instructions(payload_json(payload), additional_instructions, final_instructions),
+        append_user_instructions(
+            payload_json({**payload, "removal_policy": (removal_policy or RemovalPolicy()).as_dict()}),
+            additional_instructions, final_instructions,
+        ),
         schema,
         system=system,
         effort=EFFORT["tailor"],
@@ -309,6 +318,10 @@ def CALL(
     resp.setdefault("key_words_identified", [])
     resp.setdefault("changes_summary", "")
     resp["placeholders"], _ = fix_typography(resp.get("placeholders") or {}, payload["placeholders"])
+    resp["placeholders"], blocked = guard_removals(
+        payload["placeholders"], resp["placeholders"], removal_policy,
+    )
+    resp["changes_summary"] = _guard_summary(resp["changes_summary"], blocked)
     return resp
 
 
@@ -365,6 +378,13 @@ def merge_edits(current: dict, edits: list, editable: set[str]) -> tuple[dict, l
     return merged, applied
 
 
+def _guard_summary(summary: str, blocked: list[str]) -> str:
+    if not blocked:
+        return summary
+    return (summary + " Local safeguard: kept the prior text for " + ", ".join(blocked)
+            + "; proposed removals were not applied.").strip()
+
+
 # KNOB prompt.resume.retry: page-fit edit prompt (automatic + manual retries)
 RETRY_SYSTEM = """
 You are the page-fit editor for a resume that has already been tailored to a job posting. The
@@ -383,29 +403,39 @@ INPUT (one JSON object, then the RENDERED LAYOUT ANALYSIS as text)
                       bullets belong to which job, which keys are headings or skills lines.
     placeholders      {key: current value} for the keys you may edit.
     locked            {key: value} for keys you may not edit (titles, URLs). Context only.
-    mod_deg           How freely you may reword while shortening. At low, prefer deleting words
-                      and whole bullets over rewording; at high you may rephrase freely.
+    mod_deg           How freely you may reword while shortening. At low, preserve phrasing and
+                      tighten redundant words; it never means preferring whole-bullet deletion.
+    removal_policy    Verified bullet groups, fixed-bullet counts and removable keys. Unknown or
+                      partial fields cannot be deleted. These are structural constraints.
     page_status       Pages now, the target, and which attempt this is.
 
 HOW LINES ARE SAVED
     An element only takes less space when its text fits on FEWER rendered lines. Trimming a few
-    words while it still wraps onto the same number of lines saves nothing. The analysis gives,
-    for each multi-line element, its 1-line capacity in characters and the words on its last
-    line. In order of preference:
-    1. Tier A targets: rewrite the whole value to at most its 1-line capacity (tighten
-       throughout, not just the end). These are the cheapest lines.
-    2. Tier B targets: the same, with a harder rewrite.
-    3. REMOVE_BULLETPOINT: set a standalone bullet's value to exactly REMOVE_BULLETPOINT to delete
-       it; it frees all of its lines. Pick the bullets least relevant to the target role.
-    4. Condense other long values, or merge two closely related bullets into one.
-    Count characters before you answer. Free at least the number of lines the LINE BUDGET asks
-    for, plus one line of margin when you can (rendering varies a little). Do not cut more than
-    that: every extra cut throws away tailoring.
+    words while it still wraps onto the same number of lines saves nothing. Work in this order:
+    1. Start with paragraphs AND bullets whose final line has only 1 or 2 words. Tighten wording
+       throughout the value to pull those words up. Preserve the trailing words' meaning.
+    2. Aim for ONE fewer line per target: 3 lines -> 2, or 2 -> 1. A three-line bullet ending
+       with "release checks" should keep its evidence and reach two lines, not be crushed to one.
+    3. Next try other short tails, then fuller tails if necessary. Tier C can still be shortened.
+       Preserve actions, scope, outcomes and supporting evidence, not just isolated keywords.
+    Character targets and line savings are estimates, not hard caps or guaranteed fit. Reduce
+    only as much as the measured overflow suggests; do not add an extra line of safety margin.
+    When the measurement is uncertain, make a small useful edit and let the next render decide.
+
+PROGRESSIVE EDITING
+    - First page-fit pass: shortening only. No bullet deletion, blanking or merging bullets away.
+    - Later passes: continue tightening first. Only if page_status.allow_removals is true, you
+      may set at most ONE key from removal_policy.removable_keys to exactly REMOVE_BULLETPOINT.
+      Choose redundant evidence whose loss is least costly, after the cheap line savings.
+    - Every retained job/project must keep at least one substantive evidence bullet; prefer two
+      for a current or recent role when available. Never leave a title/date with no bullets.
+    - Never delete or blank an unclassified field. If safe edits are insufficient, preserve the
+      content and explain that further fitting is needed. Do not invent a deletion quota.
 
 OUTPUT (one JSON object, strict schema)
     edits            Only the values you change, as {key, value}. Do not list unchanged keys.
     changes_summary  1 to 2 sentences: what you cut or shortened and about how many lines that
-                     should free.
+                     may free. Do not claim it fits until it has been rendered.
 
 RULES
     - Never add facts, tools or claims. A kept bullet must still read as a complete thought.
@@ -415,78 +445,62 @@ RULES
 """
 
 
-def _format_mbp_analysis(mbp_analysis=None) -> str:
-    """The RENDERED LAYOUT ANALYSIS block (line metrics, tiered targets, line budget).
-
-    *mbp_analysis* is an MbpAnalysis from visual_lines.analyze_mbps; returns a
-    short note when no analysis is available.
-    """
+def _format_mbp_analysis(mbp_analysis=None, *, actual_pages=None, target_pages=None) -> str:
+    """Prioritized n-to-n-1 rewrite hints; only a new render proves a saving."""
     if mbp_analysis is None:
         return (
             "\nRENDERED LAYOUT ANALYSIS\n"
-            "    (Unavailable for this render. Shorten the longest, least relevant values and use\n"
-            "    REMOVE_BULLETPOINT on the least relevant bullets.)\n"
+            "    Unavailable. Make modest wording trims while preserving evidence. Do not infer\n"
+            "    a deletion quota or a guaranteed line saving; re-render to measure progress.\n"
         )
-
-    avg_b = mbp_analysis.avg_chars_per_bullet_line
-    avg_p = mbp_analysis.avg_chars_per_para_line
-    last_pg_lines = mbp_analysis.lines_on_last_page
-    tier_a, tier_b, tier_c = mbp_analysis.tier_a, mbp_analysis.tier_b, mbp_analysis.tier_c
 
     parts = [
         "",
         "RENDERED LAYOUT ANALYSIS (measured from the rendered output)",
-        f"    Max chars on 1 bullet line    : ~{avg_b:.0f}",
-        f"    Max chars on 1 paragraph line : ~{avg_p:.0f}",
-        f"    Visual lines on the LAST page : {last_pg_lines}",
+        f"    Visual lines on the LAST page: {mbp_analysis.lines_on_last_page}",
+        "    Last-page lines include fixed text, headers and footers; they are NOT an exact",
+        "    number of editable lines to remove. Page breaks and spacing also affect fit.",
     ]
+    if actual_pages is not None and target_pages is not None:
+        if actual_pages <= target_pages:
+            parts.append("    Already within the target: do not cut more content for page fit.")
+        elif actual_pages - target_pages > 1:
+            parts.append("    Multiple excess pages: last-page lines alone do not measure total overflow.")
 
-    def _fmt_target(d, tier_label):
+    def _fmt_target(d):
         last_text = d.last_line_text.strip()
         if len(last_text) > 100:
             last_text = last_text[:97] + "..."
-        return [
-            f"    - {d.key} ({d.kind}, {tier_label}): {d.total_chars} chars on "
-            f"{d.visual_line_count} lines; 1-line capacity {d.one_line_cap} chars, "
-            f"so cut at least {d.chars_over}.",
-            f'      Last-line words: "{last_text}"',
+        target_lines = d.target_line_count or max(1, d.visual_line_count - 1)
+        rows = [
+            f"    - {d.key} ({d.kind}, Tier {d.tier}): {d.total_chars} chars; "
+            f"{d.visual_line_count} -> {target_lines} lines (aim to save ONE line).",
+            f'      Last-line words ({d.last_line_word_count}): "{last_text}"',
         ]
+        if d.estimated_target_chars is not None:
+            rows.append(f"      Estimated target ~{d.estimated_target_chars} chars "
+                        f"(~{d.estimated_chars_to_cut} fewer), a hint rather than a hard cap.")
+        else:
+            rows.append("      No reliable character estimate; use a small trim and re-measure.")
+        return rows
 
-    if tier_a:
-        parts += ["", "    TIER A (last line barely filled: easiest lines to win)"]
-        for d in tier_a:
-            parts += _fmt_target(d, "Tier A")
-    if tier_b:
-        parts += ["", "    TIER B (needs a harder rewrite, or REMOVE_BULLETPOINT)"]
-        for d in tier_b:
-            parts += _fmt_target(d, "Tier B")
-    if tier_c:
-        parts += [
-            "",
-            f"    TIER C: {len(tier_c)} element(s) whose last line is nearly full. Rephrasing "
-            "will not save a line there; remove them only if more space is still needed.",
-        ]
-    if not tier_a and not tier_b:
-        parts += ["", "    (No rephrasing targets: every multi-line element has a full last line.)"]
-
-    total_saves = len(tier_a) + len(tier_b)
-    parts += ["", "LINE BUDGET", f"    Lines to free to hit the page target: {last_pg_lines}"]
-    if tier_a:
-        parts.append(f"    Tier A rewrites can free up to: {len(tier_a)} line(s)")
-    if tier_b:
-        parts.append(f"    Tier B rewrites can free up to: {len(tier_b)} line(s)")
-    parts.append("    REMOVE_BULLETPOINT frees as many lines as the bullet renders on.")
-    if total_saves >= last_pg_lines:
-        parts.append(
-            f"    -> Bringing {last_pg_lines} of the Tier A/B targets down to one line should be enough."
-        )
-    else:
-        deficit = last_pg_lines - total_saves
-        parts.append(
-            f"    -> All Tier A+B rewrites free about {total_saves} line(s), which is NOT enough. "
-            f"Also remove at least {(deficit + 1) // 2} two-line bullet(s) "
-            f"(or {deficit} one-line bullet(s)), the least important ones."
-        )
+    short = mbp_analysis.short_tail_targets
+    remaining = sorted(
+        (d for d in mbp_analysis.mbp_details if not d.is_short_tail),
+        key=lambda d: (d.last_line_fill, d.last_line_chars),
+    )
+    if short:
+        parts += ["", "    FIRST: 1-2-WORD TAILS (paragraphs and bullets)"]
+        for d in short:
+            parts += _fmt_target(d)
+    if remaining:
+        parts += ["", "    NEXT: OTHER TAILS (all tiers can sometimes lose a line)"]
+        for d in remaining:
+            parts += _fmt_target(d)
+    if not short and not remaining:
+        parts.append("    No matched multiline targets; this does not mean deletion is necessary.")
+    parts += ["", "    Tighten only enough to address overflow. No mandatory deletion count or extra",
+              "    margin. Measurements and text matching are approximate; confirm by rendering."]
     return "\n".join(parts) + "\n"
 
 
@@ -503,7 +517,7 @@ def RETRY(
     *,
     placeholders: dict,
     resume_skeleton: str,
-    actual_pages: int,
+    actual_pages: int | None,
     target_pages: int,
     last_page_fill_pct: float,
     mbp_analysis=None,
@@ -516,6 +530,7 @@ def RETRY(
     model: str | None = None,
     additional_instructions: str | None = None,
     final_instructions: str | None = None,
+    removal_policy: RemovalPolicy | None = None,
 ) -> dict:
     """One page-fit edit call. Returns ``{placeholders, edits, changes_summary}``
     where ``placeholders`` is *placeholders* with the edits merged in.
@@ -525,8 +540,11 @@ def RETRY(
     since a user may say how to trim ("never drop the X bullet").
     """
     selected = _resolve_model(model)
-    editable = [k for k in placeholders if not is_locked_key(k)]
+    editable = [k for k, v in placeholders.items()
+                if not is_locked_key(k) and isinstance(v, str) and v.strip()
+                and REMOVE_SENTINEL not in v]
     editable_set = set(editable)
+    allow_removals = attempt > 1 and actual_pages is not None and actual_pages > target_pages
     body = {
         "target": target or "(not stated)",
         "content_brief": content_brief or "(not available)",
@@ -535,21 +553,26 @@ def RETRY(
         "placeholders": {k: placeholders[k] for k in editable},
         "locked": {k: v for k, v in placeholders.items() if k not in editable_set},
         "mod_deg": _enum_value(mod_deg) if mod_deg is not None else "medium",
+        "removal_policy": (removal_policy or RemovalPolicy()).as_dict(),
         "page_status": {
             "pages_now": actual_pages,
             "target_pages": target_pages,
             "last_page_fill_pct": round(last_page_fill_pct * 100),
             "attempt": attempt,
+            "allow_removals": allow_removals,
+            "max_bullet_removals": 1 if allow_removals else 0,
             "note": (
-                "First page-fit pass on the freshly tailored resume." if attempt <= 1
-                else "An earlier page-fit pass already ran and the resume still overflows."
+                "Page count unavailable: shorten conservatively; deletion is forbidden."
+                if actual_pages is None else
+                "First page-fit pass on the freshly tailored resume." if attempt <= 1 else
+                "An earlier page-fit pass ran; use pages_now to decide whether it still overflows."
             ),
         },
     }
     prompt = (
         payload_json(body)
         + "\n"
-        + _format_mbp_analysis(mbp_analysis)
+        + _format_mbp_analysis(mbp_analysis, actual_pages=actual_pages, target_pages=target_pages)
         + _format_lengths(body["placeholders"])
     )
     system = RETRY_SYSTEM + (_TEX_ADDENDUM if file_format == "tex" else "")
@@ -561,12 +584,15 @@ def RETRY(
         effort=EFFORT["retry"],
     )
     edits = resp.get("edits") or []
-    merged, applied = merge_edits(placeholders, edits, editable_set)
+    merged, _ = merge_edits(placeholders, edits, editable_set)
     merged, _ = fix_typography(merged, placeholders)
+    merged, blocked = guard_removals(
+        placeholders, merged, removal_policy, allow_removals=allow_removals, max_removals=1,
+    )
     return {
         "placeholders": merged,
-        "edits": [e for e in edits if isinstance(e, dict) and e.get("key") in applied],
-        "changes_summary": resp.get("changes_summary", ""),
+        "edits": [{"key": k, "value": merged[k]} for k in editable if merged[k] != placeholders[k]],
+        "changes_summary": _guard_summary(resp.get("changes_summary", ""), blocked),
     }
 
 
@@ -589,6 +615,7 @@ RULES
     - Never add a claim that the previous mentions do not support. If a term will not fit, leave
       it out.
     - Never change a token ({{ key }} or ((( key )))). No long dashes, no emojis.
+    - Never delete or blank a value. Never use REMOVE_BULLETPOINT.
 
 OUTPUT
     edits            Only the values you change, as {key, value}.
@@ -608,7 +635,9 @@ def KEYWORD_REPAIR(
     """Returns ``{placeholders, edits, changes_summary}``; edits that make a value
     longer than it is now are dropped."""
     selected = _resolve_model(model)
-    editable = [k for k in placeholders if not is_locked_key(k)]
+    editable = [k for k, v in placeholders.items()
+                if not is_locked_key(k) and isinstance(v, str) and v.strip()
+                and REMOVE_SENTINEL not in v]
     body = {
         "missing_keywords": missing_keywords,
         "previous_mentions": previous_mentions,
@@ -626,12 +655,13 @@ def KEYWORD_REPAIR(
         and isinstance(e.get("value"), str)
         and len(e["value"]) <= len(placeholders[e["key"]])
     ]
-    merged, applied = merge_edits(placeholders, within, set(editable))
+    merged, _ = merge_edits(placeholders, within, set(editable))
     merged, _ = fix_typography(merged, placeholders)
+    merged, blocked = guard_removals(placeholders, merged, allow_removals=False)
     return {
         "placeholders": merged,
-        "edits": [e for e in within if e.get("key") in applied],
-        "changes_summary": resp.get("changes_summary", ""),
+        "edits": [{"key": k, "value": merged[k]} for k in editable if merged[k] != placeholders[k]],
+        "changes_summary": _guard_summary(resp.get("changes_summary", ""), blocked),
     }
 
 
@@ -653,10 +683,12 @@ def _retry_from_payload(payload: LLM_I, *, attempt: int, is_tex: bool, **kw) -> 
 def CALL_RETRY(payload: LLM_I, actual_pages: int, target_pages: int,
                last_page_fill_pct: float, mbp_analysis=None, model: str | None = None,
                additional_instructions: str | None = None,
-               final_instructions: str | None = None) -> dict:
+               final_instructions: str | None = None,
+               removal_policy: RemovalPolicy | None = None) -> dict:
     """DOCX first page-fit edit (CLI shape). *payload* holds the first call's values."""
     return _retry_from_payload(
         payload, attempt=1, is_tex=False, actual_pages=actual_pages,
+        removal_policy=removal_policy,
         target_pages=target_pages, last_page_fill_pct=last_page_fill_pct,
         mbp_analysis=mbp_analysis, model=model,
         additional_instructions=additional_instructions, final_instructions=final_instructions,
@@ -666,10 +698,12 @@ def CALL_RETRY(payload: LLM_I, actual_pages: int, target_pages: int,
 def CALL_RETRY2(payload: LLM_I, actual_pages: int, target_pages: int,
                 last_page_fill_pct: float, mbp_analysis=None, model: str | None = None,
                 additional_instructions: str | None = None,
-                final_instructions: str | None = None) -> dict:
+                final_instructions: str | None = None,
+                removal_policy: RemovalPolicy | None = None) -> dict:
     """DOCX second page-fit edit (CLI shape)."""
     return _retry_from_payload(
         payload, attempt=2, is_tex=False, actual_pages=actual_pages,
+        removal_policy=removal_policy,
         target_pages=target_pages, last_page_fill_pct=last_page_fill_pct,
         mbp_analysis=mbp_analysis, model=model,
         additional_instructions=additional_instructions, final_instructions=final_instructions,
@@ -679,10 +713,12 @@ def CALL_RETRY2(payload: LLM_I, actual_pages: int, target_pages: int,
 def CALL_RETRY_TEX(payload: LLM_I, actual_pages: int, target_pages: int,
                    last_page_fill_pct: float, mbp_analysis=None, model: str | None = None,
                    additional_instructions: str | None = None,
-                   final_instructions: str | None = None) -> dict:
+                   final_instructions: str | None = None,
+                   removal_policy: RemovalPolicy | None = None) -> dict:
     """LaTeX first page-fit edit (CLI shape)."""
     return _retry_from_payload(
         payload, attempt=1, is_tex=True, actual_pages=actual_pages,
+        removal_policy=removal_policy,
         target_pages=target_pages, last_page_fill_pct=last_page_fill_pct,
         mbp_analysis=mbp_analysis, model=model,
         additional_instructions=additional_instructions, final_instructions=final_instructions,
@@ -692,10 +728,12 @@ def CALL_RETRY_TEX(payload: LLM_I, actual_pages: int, target_pages: int,
 def CALL_RETRY2_TEX(payload: LLM_I, actual_pages: int, target_pages: int,
                     last_page_fill_pct: float, mbp_analysis=None, model: str | None = None,
                     additional_instructions: str | None = None,
-                    final_instructions: str | None = None) -> dict:
+                    final_instructions: str | None = None,
+                    removal_policy: RemovalPolicy | None = None) -> dict:
     """LaTeX second page-fit edit (CLI shape)."""
     return _retry_from_payload(
         payload, attempt=2, is_tex=True, actual_pages=actual_pages,
+        removal_policy=removal_policy,
         target_pages=target_pages, last_page_fill_pct=last_page_fill_pct,
         mbp_analysis=mbp_analysis, model=model,
         additional_instructions=additional_instructions, final_instructions=final_instructions,

@@ -64,6 +64,8 @@ backend/
                            Jinja render, pdflatex, page counting, MBP analysis;
                            docx_structure.py = the docx body + tables walk
                            (viewer offsets, template tokens, LLM text)
+                           resume_entries.py = template-derived bullet groups
+                           and removal guards shared by CLI + webapp
   api/
     main.py                FastAPI app, CORS, /api/health, static sessions
     models.py              Pydantic request/response models
@@ -115,6 +117,10 @@ python -m backend.main -h           # CLI help; `examples` prints usage examples
   - `python scripts/pipeline_smoke.py` runs the synthetic pipeline with a fake
     LLM by default. Optional `--live` makes at most eight real provider calls
     and needs API keys. It uses temporary fixtures, not personal documents.
+  - `python scripts/check_visual_line_targets.py`,
+    `python scripts/check_resume_entries.py`, and
+    `python scripts/check_page_fit_policy.py` exercise observed line targets,
+    structural removal guards and conservative retry/restoration behavior.
   - `python -m backend.main ... -o stream` prints the raw LLM reply without
     writing files.
   - `python -m backend.main -n -f tex` renders without calling the LLM.
@@ -166,6 +172,23 @@ for recorded results and coverage limits.
   Additional / Final Instructions are not sent to cover letters
   (`cl_instructions` is). CLI parity is deferred: legacy retry wrappers,
   one model, informational pre-render, no declutter or keyword-repair loop.
+- **Conservative resume page fitting.** Prioritize one- or two-word tails in
+  both bullets and paragraphs. Estimate n-to-n-1 line targets from each
+  element's observed text; all width tiers may shorten. Measurements are
+  heuristic, not minimum-deletion quotas or a reason to add a one-line margin.
+  `resume_entries.py` provides `RemovalPolicy`, `build_removal_policy` and
+  `guard_removals`: use actual template structure and entry groups, counting
+  fixed bullets too; partial-token bullets cannot count as fixed survivors.
+  Unknown/partial structures, nested DOCX tables and TXT cannot delete. The
+  initial `CALL` guards blanks, illegal sentinels and empty entries. The first
+  retry cannot delete; later retries may remove at most one safe standalone
+  bullet per pass only while over target, retaining at least one substantive
+  bullet in each entry (the prompt prefers two for recent/relevant entries).
+  Missing prior page counts are remeasured; if still unavailable, no deletion
+  is authorized. Already-removed keys are excluded from retry/repair edits.
+  Keyword repair cannot delete. The webapp re-renders fitting candidates with
+  newly deleted bullets restored and keeps a restoration only if it still
+  fits. CLI shares the policy and prompts, but not that restoration step.
 - **Prompt string rules.** Prompts are plain strings; slots are `@@NAME@@`
   markers filled with `.replace()`, so braces need no doubling.
   `mod_deg_examples.py` must contain no braces at all. Prompts forbid em/en

@@ -101,7 +101,8 @@ You are billed only for tokens generated, so a high cap is cheap.
 Fallback `output_config.effort` for models flagged `"thinking": "adaptive"`
 when a call names no effort (callers normally pass one, see `llm.effort`). Do
 not switch to `thinking: disabled`: Opus 5 rejects it above `high` effort.
-Haiku 4.5 must get no effort or thinking keys (400 error).
+Haiku 4.5 rejected effort or adaptive-thinking keys. Haiku 5.5 supports
+adaptive thinking; the catalog marks it accordingly, and calls send effort.
 
 ### llm.effort
 `EFFORT` in `LLM_CALL.py`: thinking effort per call type (`tailor`,
@@ -145,24 +146,38 @@ prints the raw reply without writing files (needs the venv and API key).
 First tailoring call (`SYSTEM_PROMPT`, assembled by `build_system_prompt`):
 role, input, method, output (`placeholders`, `key_words_identified`,
 `changes_summary`), skills balance, truth/faux, tokens, typography, then the
-mod_deg guide for this call's level. See "Add a field to the LLM output" in
-`docs/RECIPES.md` before adding an output field.
+mod_deg guide for this call's level. The initial reply is also checked by
+`guard_removals` against template-derived eligibility and entry groups so
+blank values, unsafe sentinels and orphaned entries do not slip through.
+See "Add a field to the LLM output" in `docs/RECIPES.md` before adding a field.
 
 ### prompt.resume.page
-`_PAGE_HINT_SECTION`: one soft PAGE TARGET paragraph plus REMOVE_BULLETPOINT,
-appended to the first call for paged formats. No layout metrics: fitting is
-the page-fit edits' job.
+`_PAGE_HINT_SECTION`: a soft PAGE TARGET paragraph appended to the first call
+for paged formats. No layout metrics or character budgets: fitting is the
+page-fit edits' job. Any removal must also satisfy the template-derived local
+policy; the page target does not authorize emptying an entry.
 
 ### prompt.resume.retry
 `RETRY_SYSTEM`: the page-fit editor used by the automatic and manual retries
 (`RETRY`). Returns edits only (key enum from `build_retry_schema`).
 `_format_mbp_analysis` and `_format_lengths` build the layout text appended
-to the user prompt. `CALL_RETRY*` are thin CLI-shape wrappers.
+to the user prompt. Prioritize one- or two-word tails in bullets and
+paragraphs, then other elements from any tier, using observed n-to-n-1 line
+estimates. No forced minimum deletion or extra one-line margin.
+`CALL_RETRY*` are thin CLI-shape wrappers. First retry: shortening only.
+Later still-overflowing retries: at most one structurally safe bullet
+deletion per pass, enforced locally, with at least one substantive bullet
+retained per entry. Unknown page count cannot authorize removal; retries
+remeasure missing counts and keep them unknown if measurement fails.
+Already-removed keys are not offered for retry/repair edits. The webapp tries
+restoring a newly deleted bullet after
+a fitting candidate and keeps the restoration only if it still fits.
 
 ### prompt.resume.keyword_repair
 `KEYWORD_REPAIR_SYSTEM`: after a page-fit edit that fits but removed key
 words, one call puts them back; edits longer than the current value are
-dropped in code and the repair is kept only if the render still fits.
+dropped in code, deletion is forbidden, and the repair is kept only if the
+render still fits.
 
 ### prompt.declutter
 `DECLUTTER_SYSTEM` in `POSTING_CALL.py`: what the posting declutter removes
@@ -255,6 +270,14 @@ CLI `--pages` flag has no default (off) on purpose.
   `/tailor`, then unlimited manual retries through `/retry`. The CLI runs up to
   two retries (the second asks first unless `-y`). Changing those counts is a
   code change in `backend/api/routers/tailor.py` / `backend/main.py`.
+- **Structural, not a knob:** resume removal policy is derived by
+  `resume_entries.py` from recognized DOCX list/literal-bullet structures or
+  TeX `\resumeItem` scopes. It counts fixed bullets, rejects unknown/partial
+  or TXT deletion, excludes nested DOCX tables, preserves entry content, and
+  limits later page-fit passes
+  to one new deletion. CLI shares these guards; fitting-candidate restoration
+  is webapp-only. See `.cursor/rules/page-limit-pagination.mdc`.
+  A partial-token bullet cannot be counted as a fixed survivor.
 
 ### retry.cover_letter.max
 Automatic page-fit retries per cover-letter run (total LLM calls = 1 + this).
@@ -288,20 +311,27 @@ button says so for 8 s (click to dismiss).
 ## Layout analysis (MBP)
 
 Background: `.cursor/rules/mbp-detection.mdc`. These tune how retry prompts
-pick which bullets to shorten. All live in `visual_lines.py`.
+rank bullets and paragraphs for shortening. All live in `visual_lines.py`.
+One- or two-word tails are prioritized regardless of width tier. Per-element
+`estimated_target_chars` / `estimated_chars_to_cut` estimate n-to-n-1 lines
+from observed text; they are heuristic hints, not enforced limits or proof
+that a bullet must be deleted.
 **Verify:** `python -m backend.page_metrics --render tex` (or `--render doc`)
 renders the CLI template without an LLM call and dumps the visual-line
 breakdown. `python -m backend.page_metrics path/to/output.pdf` analyzes an
 existing PDF.
 
 ### mbp.tiers
-Last-line fill cutoffs: below A is Tier A (easy win), below B is Tier B,
-the rest is Tier C. **Also update:** the percentages in
+Last-line fill cutoffs: below A is Tier A (likely small trim), below B is
+Tier B, the rest is Tier C. All tiers may shorten; no tier guarantees a saved
+line or authorizes deletion. **Also update:** the percentages in
 `.cursor/rules/mbp-detection.mdc`.
 
 ### mbp.bullet_overhead
-Characters subtracted from a bullet line's one-line capacity for the bullet
-marker and indent. **Also update:** `.cursor/rules/mbp-detection.mdc`.
+Characters subtracted from the legacy rough `one_line_cap` for the bullet
+marker and indent. Retained for debug/CLI compatibility; the retry prompt's
+observed n-to-n-1 estimate does not use this document-wide capacity.
+**Also update:** `.cursor/rules/mbp-detection.mdc`.
 
 ### mbp.y_tolerance
 Points within which text spans count as the same visual line.
@@ -313,9 +343,11 @@ key. Lower matches more (with more false links).
 **Also update:** `.cursor/rules/mbp-detection.mdc`.
 
 ### mbp.skip_keys
-Key suffixes (`_name`, `_role`, `_url`, `_tech`) never offered as shortening
-targets. **Mirror:** `_DO_NOT_MODIFY_SECTION` in `LLM_CALL.py` tells the LLM not
-to edit `_role` / `_url` keys.
+Key suffixes (`_name`, `_role`, `_url`, `_tech`) excluded from fuzzy MBP
+shortening targets. **Mirror:** `_LOCKED_KEY_PARTS` in `LLM_CALL.py` excludes
+keys containing `_role` / `_url` from resume retry and keyword-repair edits.
+These filters do not establish whether another key is safe to delete; that
+requires the template-derived removal policy.
 
 ## Rendering toolchain
 
@@ -355,7 +387,11 @@ Background: `.cursor/rules/latex-jinja2-delimiters.mdc`.
   tokens. Changing delimiters needs a template regeneration.
 
 ### sentinel.remove
-The exact string (`REMOVE_BULLETPOINT`) the LLM returns to delete a bullet.
+The exact string (`REMOVE_BULLETPOINT`) used to render an accepted bullet
+deletion. `resume_entries.py` authorizes removal only for recognized whole
+bullets and guards entry retention; blank strings are also checked as
+removal attempts. First resume retries and keyword repair cannot newly
+delete; later still-overflowing retries allow at most one safe new deletion.
 - **Mirror:** `_SENTINEL_RE` in `file_type_tex_j2.py` (built from the constant).
 - **Untagged mentions:** prompt text in `LLM_CALL.py` spells the string out
   literally in several places. Search `REMOVE_BULLETPOINT` there.
