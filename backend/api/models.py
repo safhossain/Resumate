@@ -79,6 +79,8 @@ class TailorRequest(BaseModel):
     job_posting: str
     acc: str = ""
     model: Optional[str] = None
+    # Page-fit edits + posting declutter. None/empty = same as ``model``.
+    retry_model: Optional[str] = None
     # KNOB-MIRROR moddeg.default: API default when a request omits moddeg
     moddeg: str = "low"
     # KNOB-MIRROR faux.default: API default when a request omits faux
@@ -102,7 +104,7 @@ class ChangeLogEntry(BaseModel):
     """A single LLM call's contribution to the running summary of changes."""
     stage: str               # "initial" | "auto_retry" | "manual_retry"
     label: str               # human-friendly stage description
-    text: str                # raw changes_made string from the LLM
+    text: str = ""           # legacy per-key changes_made list (older outputs only)
     summary: str = ""        # 2-3 sentence high-level changes_summary from the LLM
     page_count: Optional[int] = None
     target_pages: Optional[int] = None
@@ -148,17 +150,26 @@ class TailorResponse(BaseModel):
     page_info: Optional[PageInfoResponse] = None
     can_retry: bool = False
     retry_number: int = 0
-    changes_made: Optional[str] = None  # most recent stage text (legacy)
+    changes_made: Optional[str] = None  # legacy; no longer produced
     changes_summary: Optional[str] = None  # most recent stage high-level summary
     changes_log: list[ChangeLogEntry] = []
     render_error: Optional[str] = None
     stage_downloads: list[StageDownload] = []  # per-stage download links
     stage_diffs: list[StageDiff] = []  # per-stage +/- field comparisons
+    # First call's key_words_identified, and those the final values lack.
+    keywords: list[str] = []
+    keywords_missing: list[str] = []
+    # The posting as the LLM saw it, and how it got that way:
+    # "decluttered" | "cached" | "skipped" | "rejected" | "failed: ...".
+    posting_clean: Optional[str] = None
+    declutter_status: Optional[str] = None
+    retry_model: Optional[str] = None
 
 
 class RetryRequest(BaseModel):
     session_id: str
     output_id: str
+    retry_model: Optional[str] = None  # None = the output's retry model
     timezone: Optional[str] = None  # IANA tz for reserved keys (e.g. date_0)
     additional_instructions: str = ""
     final_instructions: str = ""  # run-only, not stored
@@ -211,8 +222,12 @@ class CoverLetterGenerateRequest(BaseModel):
     output_id: str  # the resume output the letter is based on
     pages: Optional[int] = None  # CL page constraint (docx/tex uploads only)
     timezone: Optional[str] = None  # IANA tz for reserved keys (e.g. date_0)
-    additional_instructions: str = ""
-    final_instructions: str = ""  # run-only, not stored
+    # Letter models; None = the resume output's model / the letter model.
+    model: Optional[str] = None
+    retry_model: Optional[str] = None
+    # The letter's own instructions box (also stored on the session). The
+    # resume's Additional / Final Instructions are NOT sent to the letter.
+    cl_instructions: str = ""
 
 
 class TableActionLogEntry(BaseModel):
@@ -230,13 +245,18 @@ class CoverLetterResponse(BaseModel):
     download_url: str
     page_info: Optional[PageInfoResponse] = None
     retry_count: int = 0  # automatic page retries performed (0-2)
-    changes_made: Optional[str] = None
+    changes_made: Optional[str] = None  # legacy; no longer produced
     changes_summary: Optional[str] = None
     changes_log: list[ChangeLogEntry] = []
     stage_diffs: list[StageDiff] = []
     table_actions: list[TableActionLogEntry] = []
     based_on_output_id: str
     stale: bool = False
+    model: Optional[str] = None
+    retry_model: Optional[str] = None
+    voice_guide: str = "default"  # "custom" | "default"
+    # Notes from the local checks (strip-list repair, typography), for the UI.
+    checks: list[str] = []
 
 
 class SessionDetail(BaseModel):
@@ -255,6 +275,9 @@ class SessionDetail(BaseModel):
     tex_pdf_url: Optional[str] = None
     acc: str = ""
     additional_instructions: str = ""
+    cl_instructions: str = ""
+    # {resume, resume_retry, cl, cl_retry}: model keys; "" = default / same as init.
+    model_prefs: dict = {}
     jinja_hazards: list[JinjaHazard] = []
     hidden_hazard_count: int = 0
     # docx regions with text the viewer doesn't show (header, footer, text box).
@@ -283,6 +306,11 @@ class ModelInfo(BaseModel):
 class ModelsResponse(BaseModel):
     models: list[ModelInfo]
     default_model: str
+
+
+class VoiceGuideStatus(BaseModel):
+    custom: bool  # a personal guide exists at ``path``
+    path: str
 
 
 # ── background runs (see backend/api/runs.py) ──────────────────────

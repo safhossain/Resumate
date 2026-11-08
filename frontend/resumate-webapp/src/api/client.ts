@@ -69,6 +69,8 @@ export interface TailorRequest {
   job_posting: string
   acc: string
   model?: string
+  /** Page-fit edits + posting declutter; omitted = same as `model`. */
+  retry_model?: string
   moddeg: string
   faux: boolean
   pages?: number | null
@@ -88,6 +90,7 @@ export interface PageInfo {
 export interface ChangeLogEntry {
   stage: 'initial' | 'auto_retry' | 'manual_retry'
   label: string
+  /** Legacy per-key changes list; only older outputs have it. */
   text: string
   /** 2-3 sentence high-level summary of the sort of changes made this stage. */
   summary: string
@@ -125,12 +128,22 @@ export interface TailorResponse {
   page_info: PageInfo | null
   can_retry: boolean
   retry_number: number
+  /** Legacy; no longer produced. */
   changes_made: string | null
   changes_summary: string | null
   changes_log: ChangeLogEntry[]
   render_error: string | null
   stage_downloads: StageDownload[]
   stage_diffs: StageDiff[]
+  /** The first call's key_words_identified, most important first. */
+  keywords: string[]
+  /** Key words the final values no longer contain. */
+  keywords_missing: string[]
+  /** The posting as the LLM saw it. */
+  posting_clean: string | null
+  /** 'decluttered' | 'cached' | 'skipped' | 'rejected' | 'failed: ...' */
+  declutter_status: string | null
+  retry_model: string | null
 }
 
 export interface SessionSummary {
@@ -184,6 +197,7 @@ export interface CoverLetterResponse {
   download_url: string
   page_info: PageInfo | null
   retry_count: number
+  /** Legacy; no longer produced. */
   changes_made: string | null
   changes_summary: string | null
   changes_log: ChangeLogEntry[]
@@ -191,6 +205,25 @@ export interface CoverLetterResponse {
   table_actions: TableActionLogEntry[]
   based_on_output_id: string
   stale: boolean
+  model: string | null
+  retry_model: string | null
+  /** Which voice guide the letter used. */
+  voice_guide: 'custom' | 'default'
+  /** Notes from the local checks (e.g. a voice-rule repair). */
+  checks: string[]
+}
+
+/** Model pickers remembered per session; '' = default / same as init. */
+export interface ModelPrefs {
+  resume?: string
+  resume_retry?: string
+  cl?: string
+  cl_retry?: string
+}
+
+export interface VoiceGuideStatus {
+  custom: boolean
+  path: string
 }
 
 export interface SessionDetail {
@@ -210,6 +243,8 @@ export interface SessionDetail {
   tex_pdf_url: string | null
   acc: string
   additional_instructions: string
+  cl_instructions: string
+  model_prefs: ModelPrefs
   jinja_hazards: JinjaHazard[]
   hidden_hazard_count: number
   /** docx regions with text the viewer doesn't show ('header', 'footer',
@@ -381,6 +416,7 @@ export function retryTailor(
   timezone?: string,
   additionalInstructions?: string,
   finalInstructions?: string,
+  retryModel?: string,
 ): Promise<RunStartResponse> {
   return request('/retry', {
     method: 'POST',
@@ -391,6 +427,7 @@ export function retryTailor(
       timezone: timezone ?? null,
       additional_instructions: additionalInstructions ?? '',
       final_instructions: finalInstructions ?? '',
+      retry_model: retryModel || null,
     }),
   })
 }
@@ -438,6 +475,43 @@ export function updateSessionAdditionalInstructions(
   })
 }
 
+export function updateSessionClInstructions(
+  sessionId: string,
+  clInstructions: string,
+): Promise<{ ok: boolean }> {
+  return request(`/sessions/${sessionId}/cl-instructions`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cl_instructions: clInstructions }),
+  })
+}
+
+export function updateSessionModelPrefs(
+  sessionId: string,
+  modelPrefs: ModelPrefs,
+): Promise<{ ok: boolean }> {
+  return request(`/sessions/${sessionId}/model-prefs`, {
+    method: 'PATCH',
+    keepalive: true,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model_prefs: modelPrefs }),
+  })
+}
+
+export function updatePlaceholderValue(
+  sessionId: string,
+  key: string,
+  value: string,
+  doc: DocKind = 'resume',
+): Promise<PlaceholderResponse> {
+  return request(`/placeholder/${sessionId}/${key}/value?doc=${doc}`, {
+    method: 'PATCH',
+    keepalive: true,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ value }),
+  })
+}
+
 export function deleteSession(sessionId: string): Promise<{ ok: boolean }> {
   return request(`/sessions/${sessionId}`, { method: 'DELETE' })
 }
@@ -468,13 +542,21 @@ export function removeCoverLetter(sessionId: string): Promise<{ ok: boolean }> {
   return request(`/cover-letter/${sessionId}`, { method: 'DELETE' })
 }
 
+export interface CoverLetterGenerateOptions {
+  pages?: number | null
+  timezone?: string
+  /** '' = the resume output's model. */
+  model?: string
+  /** '' = same as the letter model. */
+  retryModel?: string
+  /** The letter's own instructions (the resume's boxes are not sent). */
+  clInstructions?: string
+}
+
 export function generateCoverLetter(
   sessionId: string,
   outputId: string,
-  pages?: number | null,
-  timezone?: string,
-  additionalInstructions?: string,
-  finalInstructions?: string,
+  opts: CoverLetterGenerateOptions = {},
 ): Promise<RunStartResponse> {
   return request('/cover-letter/generate', {
     method: 'POST',
@@ -482,12 +564,17 @@ export function generateCoverLetter(
     body: JSON.stringify({
       session_id: sessionId,
       output_id: outputId,
-      pages: pages ?? null,
-      timezone: timezone ?? null,
-      additional_instructions: additionalInstructions ?? '',
-      final_instructions: finalInstructions ?? '',
+      pages: opts.pages ?? null,
+      timezone: opts.timezone ?? null,
+      model: opts.model || null,
+      retry_model: opts.retryModel || null,
+      cl_instructions: opts.clInstructions ?? '',
     }),
   })
+}
+
+export function fetchVoiceGuideStatus(): Promise<VoiceGuideStatus> {
+  return request('/cover-letter/voice-guide')
 }
 
 export function getRun<T>(runId: string): Promise<RunStatusResponse<T>> {

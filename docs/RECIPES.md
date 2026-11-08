@@ -11,6 +11,47 @@ Every recipe ends the same way:
 4. Update the `.cursor/rules/*.mdc` file that describes the area (see the
    docs map in `AGENTS.md`).
 
+For the `feature/llm-pipeline-rework` handoff, rule-file updates are explicitly
+deferred until requested; keep README, AGENTS and this file current meanwhile.
+
+## Pipeline contracts to preserve
+
+The first calls write content; retries only fit existing content to the page
+target. Do not pass the original ACC or posting back into a page-fit call.
+Payloads use `payload_json`, and prompt slots use `@@NAME@@` + `.replace()`.
+
+| Call | LLM reply | Orchestration |
+|---|---|---|
+| Resume `CALL` | Full `placeholders`, `key_words_identified`, `changes_summary` | `LLM_O` + `build_response_schema`; webapp sends decluttered posting, unsummarized/redacted ACC and a soft page target, with no pre-render |
+| Resume `RETRY` | `edits: [{key, value}]`, `changes_summary` | `build_retry_schema` restricts keys; local merge returns the full map as `RETRY_O`. Gets skeleton, current values, layout, target, content brief and key words |
+| Resume `KEYWORD_REPAIR` | Same edit schema | Only terms lost by a page-fit edit that now fits; longer values are discarded and the rendered repair must still fit |
+| `DECLUTTER` | `company`, `role`, `posting` | `POSTING_CALL.py`; delete boilerplate only. Webapp caches through earlier session outputs for the exact raw posting; failure falls back to raw |
+| `CL_CALL_TEMPLATE` | Applicable `placeholders`, `tables`, `actions`, plus `changes_summary` | `build_template_schema`; requirement tables use variable-length row lists rather than fixed cell placeholders |
+| `CL_CALL_FREEFORM` | `cover_letter_text`, `changes_summary` | `FREEFORM_SCHEMA`; TXT, no page-fit loop |
+| `CL_RETRY` | `edits`, applicable `tables`, `changes_summary` | CL `build_retry_schema`; locally merges edits and replaces row lists. Gets current letter/template, values, rows, target and layout |
+| `CL_REPAIR` | `edits`, `changes_summary` | Inline strict schema limited to flagged values; one optional repair after the initial letter, using the redacted voice guide |
+
+Resume retries and keyword repair exclude keys containing `_role` or `_url`
+both from the schema and when merging. Local typography checks run in the LLM
+layer. The webapp's `_page_fit_edit` orchestrates resume retry, render, keyword
+repair and page-count acceptance; a repair is folded into that retry's stage.
+CL strip-list repair is likewise folded into the initial stage, with notes in
+`checks`. Diff snapshots represent accepted values, including local fixes.
+
+Four choices are saved in `model_prefs`: `resume`, `resume_retry`, `cl`,
+`cl_retry`. An empty retry choice inherits its writing model; an empty CL
+choice inherits the source resume output's model. Resume declutter and
+keyword repair use the resume retry model. CL strip-list repair uses the CL
+writing model. `EFFORT` in `LLM_CALL.py` controls call-specific thinking for
+adaptive Claude models; the gateway's context-local override keeps concurrent
+calls separate, and other providers currently ignore it.
+
+The CLI uses `CALL_RETRY*` -> `_retry_from_payload` -> `RETRY` compatibility
+wrappers. It retains an informational pre-render and one model; no baseline
+budgets reach the first call. A separate CLI retry-model flag, declutter and
+keyword orchestration are deferred, so a webapp change does not imply CLI
+parity.
+
 ## Add or retire a model
 
 1. `backend/llm_integration/AI_API/api_scripts/api_gateway.py`: add an entry
@@ -51,25 +92,34 @@ Do not touch `api_scripts/claude.py`, `openai_models.py`, `gemini.py`,
 
 ## Add a field to a webapp request (UI to LLM)
 
-Example already in the code: `additional_instructions` / `final_instructions`.
+First decide which call needs the field. Resume `additional_instructions` /
+`final_instructions` go to `CALL` and `RETRY`; cover letters use their own
+`cl_instructions`. A saved value is not automatically an input to every call.
 
 1. `backend/api/models.py`: add the field with a default to the request model
    (`TailorRequest`, `RetryRequest`, `CoverLetterGenerateRequest`).
-2. Router: pass it through in `backend/api/routers/tailor.py` (`/tailor`, the
-   auto-retry inside it, and `/retry`) and/or
-   `backend/api/routers/cover_letter.py` (template loop and freeform).
-3. LLM layer: add a keyword argument to `CALL`, `_call_retry` and the four
-   `CALL_RETRY*` wrappers in `LLM_CALL.py`, and/or `CL_CALL_TEMPLATE` /
-   `CL_CALL_FREEFORM` in `COVER_LETTER_CALL.py`. Put prompt text in the user
-   prompt (like `append_user_instructions`) unless it is a fixed rule.
+2. Router: capture it in the run snapshot and pass it only to the relevant
+   stage in `backend/api/routers/tailor.py` (`_tailor_pipeline`,
+   `_retry_pipeline`, shared `_page_fit_edit`) or
+   `backend/api/routers/cover_letter.py` (initial template/freeform call or
+   `CL_RETRY`). Preserve the no-ACC/no-posting retry boundary.
+3. LLM layer: update the appropriate `CALL`, `RETRY`, `CL_CALL_TEMPLATE`,
+   `CL_CALL_FREEFORM` or `CL_RETRY` signature and payload. Only update the
+   `CALL_RETRY*` CLI wrappers when the CLI should forward it. Put user text in
+   the user prompt (`append_user_instructions` for resume,
+   `append_additional_instructions` with the CL title for letters), unless it
+   is a fixed system rule. New free-text sources that can contain sensitive
+   values need redaction before being passed to the LLM, as ACC and the voice
+   guide already have.
 4. `frontend/resumate-webapp/src/api/client.ts`: add it to the request
    interface and to the `retryTailor` / `generateCoverLetter` function
    parameters (those build their bodies by hand).
-5. `frontend/resumate-webapp/src/stores/pipeline.ts`: add a `ref`, send it in
-   `tailor()`, `retry()` and the cover-letter call, clear it in `reset()`,
-   and export it.
-6. A component binds it, usually `JobPostingPanel.vue` (left sidebar) or
-   `TopBar.vue`.
+5. `frontend/resumate-webapp/src/stores/pipeline.ts`: add a `ref`, send it from
+   the relevant operation(s), define its reset/session-switch behavior, and
+   export it. Final Instructions remain browser-only; do not persist them or
+   forward them to cover letters.
+6. A component binds it: `JobPostingPanel.vue` for resume text,
+   `CoverLetterPanel.vue` for CL settings, or `TopBar.vue` for resume controls.
 7. CLI parity is optional: `backend/main.py` calls `CALL` directly.
 
 **If the value is saved on the session** (like ACC):
@@ -80,28 +130,50 @@ Example already in the code: `additional_instructions` / `final_instructions`.
 - `client.ts`: `SessionDetail` field and an update function.
 - `pipeline.ts`: debounce saves with `SAVE_DEBOUNCE_MS`. `session.ts`
   `loadSession()` restores it. See `replaceAdditionalInstructions` for how to
-  set it from a load without triggering a save.
+  set it from a load without triggering a save. Include saved text in
+  `flushSessionText` and page-hide handling. Model preferences use
+  `applyModelPrefs` and their own watcher instead of text autosave.
 
 ## Add a field to the LLM output
 
-Example already in the code: `changes_summary`. Schemas are strict, so a new
-property must also be listed in `required` or OpenAI-style providers reject it.
+Examples: the first resume call's `key_words_identified`, or stage-level
+`changes_summary`. `changes_made` is no longer produced; API/frontend legacy
+fields only support older outputs. Schemas are strict: every declared
+property belongs in `required`, with `additionalProperties: false` at every
+object level. Do not add first-call metadata to an edit schema automatically.
 
-1. `backend/llm_integration/AI_API/api_scripts/contracts.py`: add it to `LLM_O`
-   (this also feeds the OUTPUT section of the system prompt).
-2. `LLM_CALL.py`: add it to `build_response_schema` (properties + required) and
-   describe it in the OUTPUT section of `SYSTEM_PROMPT`.
-3. Cover letters, if they need it: `build_template_schema`, `FREEFORM_SCHEMA`,
-   both OUTPUT sections, and a `resp.setdefault(...)` in each call function in
-   `COVER_LETTER_CALL.py`.
+1. Identify the producing call from the contracts above. In
+   `backend/llm_integration/AI_API/api_scripts/contracts.py`, update `LLM_O`
+   for a first resume reply or `RETRY_O` for the locally merged retry result.
+   The gateway returns a generic dict because the call shapes differ.
+2. `LLM_CALL.py`: update `build_response_schema` + `SYSTEM_PROMPT` for initial
+   output, or `build_retry_schema` + `RETRY_SYSTEM` for edits. The retry schema
+   is also used by `KEYWORD_REPAIR`, so consider that caller explicitly.
+   Preserve `merge_edits`, locked-key filtering and repair length checks.
+3. Cover letters: update only applicable schemas/prompts and return-value
+   normalization in `COVER_LETTER_CALL.py`: `build_template_schema`,
+   `FREEFORM_SCHEMA`, `build_retry_schema`, or the inline `CL_REPAIR` schema.
+   Keep requirement-table row lists distinct from ordinary placeholder edits
+   and guarded table actions.
 4. `backend/api/models.py`: add it to `ChangeLogEntry` (per stage) and/or
    `TailorResponse` / `CoverLetterResponse` (latest), with defaults.
-5. `backend/api/routers/tailor.py`: read it from the LLM reply in `/tailor`
-   (initial call, the auto-retry, and the render-error early return) and in
-   `/retry`. `cover_letter.py`: template loop and freeform.
+5. Routers: read and persist it in the relevant run's output record inside
+   `ctx.commit`, then populate response fields on success and partial-render
+   paths. In `tailor.py`, initial metadata may need to survive `_page_fit_edit`
+   and manual retries (`keywords` and `initial_summary` do); `output_insights`
+   supplies the key words, coverage, posting and retry-model metadata.
+   `cover_letter.py` has separate template and freeform outputs. Keep
+   `base_fields` / `stages` and `_build_stage_diffs` based on actual accepted
+   values rather than an LLM's description of its edits.
 6. `frontend/resumate-webapp/src/api/client.ts` types, then display it
    (usually `OutputPanel.vue`).
 7. Optional: print it in the CLI (`backend/main.py`).
+
+Verify the producing schema, local merge/filter behavior, persistence and UI
+mapping together. For a page-fit/repair change, check both a kept repair and a
+discarded repair; for a new persisted field, check an older session/output
+where it is absent. A mocked LLM can exercise these paths without exposing
+personal documents or spending provider credits.
 
 ## Add a reserved placeholder key
 

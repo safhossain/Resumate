@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import html as html_mod
 import shutil
-import tempfile
 import time
 import uuid
 from datetime import datetime, timezone
@@ -16,15 +15,19 @@ from fastapi import APIRouter, HTTPException
 from backend.constants import REMOVE_SENTINEL
 from backend.llm_integration.AI_API.api_scripts.api_gateway import model_tier
 from backend.llm_integration.AI_API.api_scripts.contracts import LLM_I, MOD_DEG
-from backend.llm_integration.LLM_CALL import CALL, DEFAULT_MODEL, MODELS
+from backend.llm_integration.LLM_CALL import CALL, DEFAULT_MODEL, KEYWORD_REPAIR, MODELS, RETRY
+from backend.llm_integration.output_checks import (
+    clean_keywords,
+    dropped_keywords,
+    keyword_coverage,
+)
+from backend.llm_integration.POSTING_CALL import declutter_or_raw
 from backend.pipeline import (
     PAGE_LIMIT_HANDLERS,
     analyze_for,
     build_context,
     build_run_meta,
-    first_retry_fn,
     page_info_for,
-    second_retry_fn,
 )
 from backend.parsers_and_generators.brace_utils import (
     brace_balance,
@@ -489,6 +492,163 @@ def _render_or_500(handler, ctx_values: dict, metadata: dict, what: str) -> Path
         raise HTTPException(500, f"Render failed ({what}): {exc}") from exc
 
 
+def resolve_model_or_400(model: str | None, fallback: str) -> str:
+    """*model* if given (400 when unknown), else *fallback*."""
+    selected = model or fallback
+    if selected not in MODELS:
+        raise HTTPException(400, f"Unknown model: {selected}")
+    return selected
+
+
+def posting_for_run(ctx: runs.RunContext, session: dict, job_posting: str, model: str) -> dict:
+    """The decluttered posting for this run: reused from an earlier output of
+    this session with the same raw posting, otherwise one declutter call.
+
+    Returns ``{posting, company, role, status}``; any declutter failure falls
+    back to the raw posting (status says so), so it never blocks a tailor.
+    """
+    for out in reversed(session.get("outputs") or []):
+        if out.get("job_posting") == job_posting and out.get("posting_clean"):
+            return {
+                "posting": out["posting_clean"],
+                "company": out.get("posting_company") or "",
+                "role": out.get("posting_role") or "",
+                "status": "cached",
+            }
+    ctx.checkpoint(f"Decluttering the posting with {model}", llm=True)
+    return declutter_or_raw(job_posting, model=model)
+
+
+def target_line(company: str, role: str) -> str:
+    """'Role at Company' for the page-fit prompts (either part may be empty)."""
+    if role and company:
+        return f"{role} at {company}"
+    return role or company
+
+
+def output_insights(output_info: dict) -> dict:
+    """TailorResponse fields describing what the LLM saw and found: the key
+    words, which of them the final values lack, and the decluttered posting."""
+    keywords = output_info.get("keywords") or []
+    _, missing = keyword_coverage(keywords, output_info.get("mod_fields") or {})
+    return {
+        "keywords": keywords,
+        "keywords_missing": missing,
+        "posting_clean": output_info.get("posting_clean"),
+        "declutter_status": output_info.get("declutter_status"),
+        "retry_model": output_info.get("retry_model"),
+    }
+
+
+def _page_fit_edit(
+    ctx: runs.RunContext,
+    *,
+    label: str,
+    rendered_path: Path,
+    fields_before: dict,
+    original_fields: dict,
+    sensitive_fields: dict,
+    full_resume: str,
+    fmt: str,
+    template_path: Path,
+    out_dir: Path,
+    metadata: dict,
+    pi: dict,
+    pages: int,
+    attempt: int,
+    target: str,
+    content_brief: str,
+    keywords: list[str],
+    mod_deg,
+    model: str,
+    additional_instructions: str,
+    final_instructions: str,
+) -> dict:
+    """One page-fit edit (analysis, RETRY call, render, page check), followed
+    by a key-word repair when the edit fit the page but trimmed key words away.
+
+    The repair (one small call, every changed value capped at its current
+    length) is kept only if its render still fits; otherwise the plain edit
+    stands. Returns ``{fields, output_path, pi, summary, keywords_dropped}``.
+    """
+    ctx.checkpoint("Analyzing layout for the page-fit edit")
+    mbp = analyze_for(_handler_class(fmt), rendered_path, fields_before)
+    ctx.checkpoint(f"Page-fit edit: calling {model}", llm=True)
+    resp = _llm_or_502(
+        label, RETRY,
+        placeholders=fields_before,
+        resume_skeleton=full_resume,
+        actual_pages=pi["page_count"],
+        target_pages=pages,
+        last_page_fill_pct=pi["last_page_fill_pct"],
+        mbp_analysis=mbp,
+        attempt=attempt,
+        target=target,
+        content_brief=content_brief,
+        keywords=keywords,
+        mod_deg=mod_deg,
+        file_format=fmt,
+        model=model,
+        additional_instructions=additional_instructions,
+        final_instructions=final_instructions,
+    )
+    ctx.checkpoint("Rendering page-fit edit")
+    new_fields = resp["placeholders"]
+    if fmt == "tex":
+        new_fields = _normalize_tex_values(new_fields, original_fields)
+    output_path = _render_or_500(
+        _handler_for(fmt, template_path, out_dir),
+        build_context(new_fields, sensitive_fields), metadata, "page-fit edit",
+    )
+    ctx.checkpoint("Checking page count")
+    new_pi = _check_pages(output_path, fmt)
+    summary = resp.get("changes_summary", "")
+
+    lost = dropped_keywords(keywords, fields_before, new_fields) if keywords else []
+    if lost and new_pi and new_pi["page_count"] <= pages:
+        mentions = {
+            k: v for k, v in fields_before.items()
+            if isinstance(v, str) and keyword_coverage(lost, {k: v})[0]
+        }
+        ctx.checkpoint(f"Restoring key words: calling {model}", llm=True)
+        try:
+            rep = KEYWORD_REPAIR(
+                placeholders=new_fields, missing_keywords=lost,
+                previous_mentions=mentions, file_format=fmt, model=model,
+            )
+        except Exception as exc:  # optional step: a failure keeps the plain edit
+            print(f"KEYWORD REPAIR FAILED [{label}]: {exc}")
+            rep = None
+        if rep and rep["edits"]:
+            ctx.checkpoint("Rendering key-word repair")
+            rep_fields = rep["placeholders"]
+            if fmt == "tex":
+                rep_fields = _normalize_tex_values(rep_fields, original_fields)
+            try:
+                rep_path = _handler_for(fmt, template_path, out_dir).post_llm_process(
+                    build_context(rep_fields, sensitive_fields),
+                    metadata={**metadata, "suffix": f"{metadata.get('suffix', '')}_kw"},
+                )
+            except RuntimeError as exc:
+                print(f"KEYWORD REPAIR RENDER FAILED [{label}]: {exc}")
+                rep_path = None
+            rep_pi = _check_pages(rep_path, fmt) if rep_path else None
+            if rep_pi and rep_pi["page_count"] <= pages:
+                still_lost = dropped_keywords(lost, fields_before, rep_fields)
+                restored = [k for k in lost if k not in still_lost]
+                new_fields, output_path, new_pi = rep_fields, rep_path, rep_pi
+                if restored:
+                    summary = (summary + f" Key words restored afterwards: {', '.join(restored)}.").strip()
+
+    return {
+        "fields": new_fields,
+        "output_path": output_path,
+        "pi": new_pi,
+        "summary": summary,
+        "keywords_dropped": dropped_keywords(keywords, fields_before, new_fields) if keywords else [],
+    }
+
+
 @router.post("/generate-template", response_model=GenerateTemplateResponse)
 def generate_template(body: GenerateTemplateRequest):
     session = _session_or_404(body.session_id)
@@ -526,15 +686,15 @@ def tailor(req: TailorRequest):
         raise HTTPException(400, "No placeholders defined")
     _reject_if_jinja_hazards(session)
 
-    model = req.model or DEFAULT_MODEL
-    if model not in MODELS:
-        raise HTTPException(400, f"Unknown model: {model}")
+    model = resolve_model_or_400(req.model, DEFAULT_MODEL)
+    # The retry model also runs the posting declutter; empty = same as model.
+    retry_model = resolve_model_or_400(req.retry_model, model)
 
     def prepare(workdir: Path):
         # The session dict loaded above IS the snapshot: placeholders, format
         # and structure as of this click. Later edits only affect later runs.
         template_path = snapshot_template(req.session_id, session, "resume", workdir)
-        return lambda ctx: _tailor_pipeline(ctx, req, session, template_path, model)
+        return lambda ctx: _tailor_pipeline(ctx, req, session, template_path, model, retry_model)
 
     return start_snapshot_run(req.session_id, "tailor", prepare)
 
@@ -545,6 +705,7 @@ def _tailor_pipeline(
     session: dict,
     template_path: Path,
     model: str,
+    retry_model: str,
 ) -> TailorResponse:
     fmt = session["file_format"]
     out_dir = ctx.workdir
@@ -560,30 +721,26 @@ def _tailor_pipeline(
     # KNOB-MIRROR moddeg.default: fallback for an unknown moddeg value
     mod_deg = _MOD_DEG_MAP.get(req.moddeg, MOD_DEG.LOW)
 
+    posting = posting_for_run(ctx, session, req.job_posting, retry_model)
+    posting_fields = {
+        "posting_clean": posting["posting"],
+        "posting_company": posting["company"],
+        "posting_role": posting["role"],
+        "declutter_status": posting["status"],
+    }
+
     payload: LLM_I = {
         "full_resume": full_resume,
         "placeholders": fields,
         "mod_deg": mod_deg,
         "faux": req.faux,
-        "job_posting": req.job_posting,
+        "job_posting": posting["posting"],
         "acc": scrub_acc(
             req.acc, sensitive_fields, where=req.session_id, skip=RESERVED_SENSITIVE_KEYS,
         ),
     }
 
-    baseline_fields: dict | None = None
-    page_hint: int | None = None
-    if req.pages and handler_cls in PAGE_LIMIT_HANDLERS:
-        ctx.checkpoint("Measuring the original layout")
-        page_hint = req.pages
-        pre_ctx = build_context(fields, sensitive_fields)
-        tmp_dir = Path(tempfile.mkdtemp(prefix="resumate_pre_"))
-        try:
-            pre_ft = handler_cls(template_path, tmp_dir)
-            pre_ft.post_llm_process(pre_ctx, metadata={"timestamp": int(time.time()), "suffix": "_pre"})
-            baseline_fields = fields
-        finally:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
+    page_hint = req.pages if (req.pages and handler_cls in PAGE_LIMIT_HANDLERS) else None
 
     ctx.checkpoint(f"Calling {model}", llm=True)
     llm_resp = _llm_or_502(
@@ -591,7 +748,6 @@ def _tailor_pipeline(
         payload,
         model=model,
         page_hint=page_hint,
-        baseline_fields=baseline_fields,
         file_format=fmt,
         additional_instructions=req.additional_instructions,
         final_instructions=req.final_instructions,
@@ -601,18 +757,23 @@ def _tailor_pipeline(
     mod_fields = llm_resp["placeholders"]
     if fmt == "tex":
         mod_fields = _normalize_tex_values(mod_fields, fields)
-    initial_changes: str = llm_resp.get("changes_made", "")
+    keywords = clean_keywords(llm_resp.get("key_words_identified"))
     initial_summary: str = llm_resp.get("changes_summary", "")
     changes_log: list[ChangeLogEntry] = [
         ChangeLogEntry(
             stage="initial",
             label="Initial tailoring",
-            text=initial_changes,
+            text="",
             summary=initial_summary,
         )
     ]
-    changes_made: str = initial_changes
     changes_summary: str = initial_summary
+    target = target_line(posting["company"], posting["role"])
+    run_info = {
+        "retry_model": retry_model,
+        "keywords": keywords,
+        **posting_fields,
+    }
 
     # Per-stage placeholder-value snapshots for diffing. ``fields`` here is the
     # pre-LLM "original" baseline; ``mod_fields`` is the initial tailoring.
@@ -709,6 +870,7 @@ def _tailor_pipeline(
             "render_error": render_error,
             "base_fields": base_fields,
             "stages": stages,
+            **run_info,
             **run_fields,
         }
         ctx.commit(lambda: session_store.add_output(req.session_id, output_info))
@@ -720,10 +882,10 @@ def _tailor_pipeline(
             page_info=None,
             can_retry=False,
             retry_number=0,
-            changes_made=changes_made or None,
             changes_summary=changes_summary or None,
             changes_log=changes_log,
             render_error=render_error,
+            **output_insights(output_info),
             stage_diffs=_build_stage_diffs(base_fields, stages),
             stage_downloads=[
                 StageDownload(
@@ -756,41 +918,35 @@ def _tailor_pipeline(
             )
 
             if not within:
-                ctx.checkpoint("Analyzing layout for the page-fit retry")
-                mbp = analyze_for(handler_cls, output_path, mod_fields)
-                retry_payload: LLM_I = {**payload, "placeholders": mod_fields}
-                retry_fn = first_retry_fn(handler_cls)
-                ctx.checkpoint(f"Page-fit retry: calling {model}", llm=True)
-                retry_resp = _llm_or_502(
-                    f"{req.session_id} model={model} auto_retry", retry_fn,
-                    retry_payload,
-                    actual_pages=pi["page_count"],
-                    target_pages=req.pages,
-                    last_page_fill_pct=pi["last_page_fill_pct"],
-                    mbp_analysis=mbp,
-                    model=model,
+                fit = _page_fit_edit(
+                    ctx,
+                    label=f"{req.session_id} model={retry_model} auto_retry",
+                    rendered_path=output_path,
+                    fields_before=mod_fields,
+                    original_fields=fields,
+                    sensitive_fields=sensitive_fields,
+                    full_resume=full_resume,
+                    fmt=fmt,
+                    template_path=template_path,
+                    out_dir=out_dir,
+                    metadata={**run_meta, "suffix": "_retry"},
+                    pi=pi,
+                    pages=req.pages,
+                    attempt=1,
+                    target=target,
+                    content_brief=initial_summary,
+                    keywords=keywords,
+                    mod_deg=mod_deg,
+                    model=retry_model,
                     additional_instructions=req.additional_instructions,
                     final_instructions=req.final_instructions,
                 )
-                ctx.checkpoint("Rendering page-fit retry")
-                mod_fields = retry_resp["placeholders"]
-                if fmt == "tex":
-                    mod_fields = _normalize_tex_values(mod_fields, fields)
-                retry_changes = retry_resp.get("changes_made", "")
-                retry_summary = retry_resp.get("changes_summary", "")
-                changes_made = retry_changes or changes_made
+                mod_fields = fit["fields"]
+                output_path = fit["output_path"]
+                retry_summary = fit["summary"]
                 changes_summary = retry_summary or changes_summary
-                clean_ctx = build_context(mod_fields, sensitive_fields)
-
-                handler2 = _handler_for(fmt, template_path, out_dir)
-                output_path = _render_or_500(
-                    handler2, clean_ctx, {**run_meta, "suffix": "_retry"},
-                    "page-fit retry",
-                )
                 retry_number = 1
-
-                ctx.checkpoint("Checking page count")
-                pi2 = _check_pages(output_path, fmt)
+                pi2 = fit["pi"]
                 if pi2:
                     within2 = pi2["page_count"] <= req.pages
                     page_info_resp = PageInfoResponse(
@@ -809,7 +965,7 @@ def _tailor_pipeline(
                     ChangeLogEntry(
                         stage="auto_retry",
                         label=_auto_retry_label,
-                        text=retry_changes,
+                        text="",
                         summary=retry_summary,
                         page_count=pi2["page_count"] if pi2 else None,
                         target_pages=req.pages,
@@ -867,6 +1023,7 @@ def _tailor_pipeline(
         "changes_log": [e.model_dump() for e in changes_log],
         "base_fields": base_fields,
         "stages": stages,
+        **run_info,
         **run_fields,
     }
     # The single write of this run; refused if the run was cancelled.
@@ -881,11 +1038,11 @@ def _tailor_pipeline(
         page_info=page_info_resp,
         can_retry=can_retry,
         retry_number=retry_number,
-        changes_made=changes_made or None,
         changes_summary=changes_summary or None,
         changes_log=changes_log,
         stage_downloads=stage_downloads,
         stage_diffs=stage_diffs,
+        **output_insights(output_info),
     )
 
 
@@ -904,6 +1061,12 @@ def retry(req: RetryRequest):
     if not prev_output.get("pages"):
         raise HTTPException(400, "Cannot retry without a page target")
 
+    # The retry model picked now wins; older outputs fall back to the model
+    # that tailored them.
+    retry_model = resolve_model_or_400(
+        req.retry_model, prev_output.get("retry_model") or prev_output["model"],
+    )
+
     def prepare(workdir: Path):
         # Retry the output against the exact template + placeholders that made
         # it. Outputs from before runs existed fall back to the live session.
@@ -917,6 +1080,7 @@ def retry(req: RetryRequest):
             placeholders = session["placeholders"]
         return lambda ctx: _retry_pipeline(
             ctx, req, session["file_format"], prev_output, template_path, placeholders,
+            retry_model,
         )
 
     return start_snapshot_run(req.session_id, "retry", prepare)
@@ -929,7 +1093,10 @@ def _retry_pipeline(
     prev_output: dict,
     template_path: Path,
     placeholders_snapshot: dict,
+    retry_model: str,
 ) -> TailorResponse:
+    """Manual page-fit edit on *prev_output*. Gets no ACC and no posting: only
+    the current values, the layout, the key words and the tailoring summary."""
     out_dir = ctx.workdir
     pages = prev_output["pages"]
 
@@ -939,6 +1106,7 @@ def _retry_pipeline(
     faux = prev_output["faux"]
     job_posting = prev_output["job_posting"]
     acc = prev_output["acc"]
+    keywords = prev_output.get("keywords") or []
 
     original_fields, sensitive_fields = _split_placeholder_dicts(
         placeholders_snapshot, timezone=req.timezone,
@@ -946,52 +1114,18 @@ def _retry_pipeline(
 
     handler = _handler_for(fmt, template_path, out_dir)
     full_resume = handler.get_resume_str()
-    is_tex = fmt == "tex"
-
-    ctx.checkpoint("Analyzing layout")
-    prev_path = Path(prev_output["file_path"])
-    mbp = analyze_for(_handler_class(fmt), prev_path, prev_mod_fields)
 
     prev_pi = prev_output.get("page_info") or {}
     actual = prev_pi.get("page_count", 2)
     fill = prev_pi.get("last_page_fill_pct", 0.5)
-
-    payload: LLM_I = {
-        "full_resume": full_resume,
-        "placeholders": prev_mod_fields,
-        "mod_deg": mod_deg,
-        "faux": faux,
-        "job_posting": job_posting,
-        "acc": scrub_acc(
-            acc, sensitive_fields, where=req.session_id, skip=RESERVED_SENSITIVE_KEYS,
-        ),
-    }
-
-    retry_fn = second_retry_fn(_handler_class(fmt))
-    ctx.checkpoint(f"Calling {model}", llm=True)
-    llm_resp = _llm_or_502(
-        f"{req.session_id} model={model} manual_retry", retry_fn,
-        payload,
-        actual_pages=actual,
-        target_pages=pages,
-        last_page_fill_pct=fill,
-        mbp_analysis=mbp,
-        model=model,
-        additional_instructions=req.additional_instructions,
-        final_instructions=req.final_instructions,
-    )
-    ctx.checkpoint("Rendering")
-
-    new_mod = llm_resp["placeholders"]
-    if is_tex:
-        new_mod = _normalize_tex_values(new_mod, original_fields)
-    changes_made_retry: str = llm_resp.get("changes_made", "")
-    changes_summary_retry: str = llm_resp.get("changes_summary", "")
     retry_number = prev_output["retry_number"] + 1
 
     # Carry forward the prior log and append this manual retry entry
     prev_log_raw = prev_output.get("changes_log") or []
     changes_log: list[ChangeLogEntry] = [ChangeLogEntry(**e) for e in prev_log_raw]
+    initial_summary = next(
+        (e.summary for e in changes_log if e.stage == "initial" and e.summary), "",
+    )
 
     # Carry forward the per-stage field-snapshot chain for diffing. Older
     # outputs may predate this; fall back to the original fields + the previous
@@ -1016,14 +1150,36 @@ def _retry_pipeline(
         "suffix": f"_retry{retry_number}",
     }
 
-    clean_ctx = build_context(new_mod, sensitive_fields)
-    handler2 = _handler_for(fmt, template_path, out_dir)
-    output_path = _render_or_500(handler2, clean_ctx, run_meta, "manual retry")
+    fit = _page_fit_edit(
+        ctx,
+        label=f"{req.session_id} model={retry_model} manual_retry",
+        rendered_path=Path(prev_output["file_path"]),
+        fields_before=prev_mod_fields,
+        original_fields=original_fields,
+        sensitive_fields=sensitive_fields,
+        full_resume=full_resume,
+        fmt=fmt,
+        template_path=template_path,
+        out_dir=out_dir,
+        metadata=run_meta,
+        pi={"page_count": actual, "last_page_fill_pct": fill},
+        pages=pages,
+        attempt=retry_number,
+        target=target_line(prev_output.get("posting_company") or "", prev_output.get("posting_role") or ""),
+        content_brief=initial_summary,
+        keywords=keywords,
+        mod_deg=mod_deg,
+        model=retry_model,
+        additional_instructions=req.additional_instructions,
+        final_instructions=req.final_instructions,
+    )
+    new_mod = fit["fields"]
+    output_path = fit["output_path"]
+    changes_summary_retry: str = fit["summary"]
 
-    ctx.checkpoint("Checking page count")
     page_info_resp: PageInfoResponse | None = None
     can_retry = False
-    pi = _check_pages(output_path, fmt)
+    pi = fit["pi"]
     if pi:
         within = pi["page_count"] <= pages
         page_info_resp = PageInfoResponse(
@@ -1042,7 +1198,7 @@ def _retry_pipeline(
         ChangeLogEntry(
             stage="manual_retry",
             label=_manual_retry_label,
-            text=changes_made_retry,
+            text="",
             summary=changes_summary_retry,
             page_count=pi["page_count"] if pi else None,
             target_pages=pages,
@@ -1088,6 +1244,12 @@ def _retry_pipeline(
         "changes_log": [e.model_dump() for e in changes_log],
         "base_fields": base_fields,
         "stages": stages,
+        "retry_model": retry_model,
+        "keywords": keywords,
+        "posting_clean": prev_output.get("posting_clean"),
+        "posting_company": prev_output.get("posting_company"),
+        "posting_role": prev_output.get("posting_role"),
+        "declutter_status": prev_output.get("declutter_status"),
         "run_id": ctx.run_id,
         "run_dir": str(out_dir),
         "template_path": str(template_path),
@@ -1104,11 +1266,11 @@ def _retry_pipeline(
         page_info=page_info_resp,
         can_retry=can_retry,
         retry_number=retry_number,
-        changes_made=changes_made_retry or None,
         changes_summary=changes_summary_retry or None,
         changes_log=changes_log,
         stage_downloads=stage_downloads,
         stage_diffs=stage_diffs,
+        **output_insights(output_info),
     )
 
 

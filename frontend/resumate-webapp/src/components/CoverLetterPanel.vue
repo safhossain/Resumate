@@ -146,6 +146,53 @@ async function onRemove() {
       </label>
     </template>
 
+    <!-- letter models: independent of the resume models -->
+    <div class="mt-2.5 grid grid-cols-2 gap-2">
+      <label class="flex flex-col gap-1 text-[11px] text-gray-400" title="Model that writes the cover letter">
+        CL model
+        <select
+          v-model="pipeline.clModel"
+          class="w-full bg-gray-800 border border-gray-700 rounded px-1.5 py-1 text-xs text-gray-200 focus:outline-none focus:ring-1 focus:ring-teal-500"
+        >
+          <option value="">resume's model</option>
+          <option v-for="m in pipeline.models" :key="m.key" :value="m.key">
+            {{ m.key }} ({{ m.tier }})
+          </option>
+        </select>
+      </label>
+      <label
+        class="flex flex-col gap-1 text-[11px] text-gray-400"
+        :class="clPaged ? '' : 'opacity-50'"
+        :title="clPaged
+          ? 'Model for the cover letter page-fit retries (they only trim to fit)'
+          : 'Only used for paged (.docx / .tex) cover letters'"
+      >
+        CL retry model
+        <select
+          v-model="pipeline.clRetryModel"
+          :disabled="!clPaged"
+          class="w-full bg-gray-800 border border-gray-700 rounded px-1.5 py-1 text-xs text-gray-200 focus:outline-none focus:ring-1 focus:ring-teal-500 disabled:cursor-not-allowed"
+        >
+          <option value="">same as CL model</option>
+          <option v-for="m in pipeline.models" :key="m.key" :value="m.key">
+            {{ m.key }} ({{ m.tier }})
+          </option>
+        </select>
+      </label>
+    </div>
+
+    <!-- the letter's own standing instructions (saved on the session) -->
+    <label class="mt-2.5 block text-[11px] text-gray-400">
+      Cover letter instructions
+      <textarea
+        v-model="pipeline.clInstructions"
+        rows="3"
+        placeholder="Optional. Saved with this session. Sent with cover-letter calls only (the resume's instruction boxes are not)."
+        class="mt-1 w-full min-h-[60px] max-h-[240px] resize-y bg-gray-800/60 border border-gray-700 rounded-lg p-2 text-xs text-gray-200 placeholder-gray-600 focus:outline-none focus:ring-1 focus:ring-teal-500"
+        @blur="pipeline.flushSessionText()"
+      />
+    </label>
+
     <!-- auto-generate toggle (applies with or without an upload) -->
     <label
       class="mt-2.5 flex items-center gap-1.5 text-xs text-gray-400 cursor-pointer select-none"

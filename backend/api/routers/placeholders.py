@@ -336,6 +336,26 @@ def update_placeholder_type(session_id: str, key: str, new_type: str, doc: str =
     return _ph_response(ph, reserved_note=reserved_note)
 
 
+class PlaceholderValueUpdate(BaseModel):
+    value: str
+
+
+@router.patch("/placeholder/{session_id}/{key}/value", response_model=PlaceholderResponse)
+def update_placeholder_value(
+    session_id: str, key: str, body: PlaceholderValueUpdate, doc: str = "resume",
+):
+    """Save the real value a sensitive placeholder renders as. Before this
+    existed the edit box only changed the browser copy, so renders kept
+    using the captured text."""
+    try:
+        ph = session_store.update_placeholder_value(session_id, key, body.value, doc=doc)
+    except FileNotFoundError:
+        raise HTTPException(404, "Session not found")
+    except KeyError:
+        raise HTTPException(404, f"Placeholder '{key}' not found")
+    return _ph_response(ph)
+
+
 @router.delete("/placeholder/{session_id}/{key}")
 def delete_placeholder(session_id: str, key: str, doc: str = "resume"):
     try:

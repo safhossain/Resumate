@@ -7,6 +7,8 @@ import type {
   CoverLetterResponse,
   RunKind,
   RunStartResponse,
+  ModelPrefs,
+  VoiceGuideStatus,
 } from '../api/client'
 import {
   tailorResume as apiTailor,
@@ -14,6 +16,9 @@ import {
   fetchModels as apiFetchModels,
   updateSessionAcc as apiUpdateAcc,
   updateSessionAdditionalInstructions as apiUpdateInstructions,
+  updateSessionClInstructions as apiUpdateClInstructions,
+  updateSessionModelPrefs as apiUpdateModelPrefs,
+  fetchVoiceGuideStatus as apiFetchVoiceGuide,
   generateCoverLetter as apiGenerateCl,
   getRun as apiGetRun,
   cancelRun as apiCancelRun,
@@ -85,6 +90,12 @@ export const usePipelineStore = defineStore('pipeline', () => {
   const models = ref<ModelInfo[]>([])
   const defaultModel = ref<string>('')
   const model = ref<string>('')
+  /** Resume page-fit edits + posting declutter. '' = same as `model`. */
+  const retryModel = ref<string>('')
+  /** Cover-letter model. '' = the resume output's model. */
+  const clModel = ref<string>('')
+  /** Cover-letter page-fit edits. '' = same as the letter model. */
+  const clRetryModel = ref<string>('')
   // KNOB moddeg.default: webapp default rewrite level
   const moddeg = ref<string>('low')
   // KNOB faux.default: webapp default for the Faux checkbox
@@ -93,8 +104,13 @@ export const usePipelineStore = defineStore('pipeline', () => {
   const pages = ref<number | null>(DEFAULT_PAGES)
   const jobPosting = ref('')
   const acc = ref('')
-  /** Saved on the session, same as ACC. Sent with resume and cover-letter calls. */
+  /** Saved on the session, same as ACC. Sent with resume calls only. */
   const additionalInstructions = ref('')
+  /** The cover letter's own instructions, saved on the session. Sent with
+   * cover-letter calls only (the resume boxes are not). */
+  const clInstructions = ref('')
+  /** Whether a personal cover-letter voice guide exists (GET /cover-letter/voice-guide). */
+  const voiceGuide = ref<VoiceGuideStatus | null>(null)
   /** Run-only instructions: live browser state, never written to the session,
    * cleared on session switch / reset. Appended last to every LLM prompt. */
   const finalInstructions = ref('')
@@ -249,29 +265,103 @@ export const usePipelineStore = defineStore('pipeline', () => {
     }),
   )
 
-  /** Save pending ACC + Additional Instructions edits now (blur, and before
-   * any session switch / home so the last keystrokes aren't lost). */
+  const clInstructionsSaver = sessionTextSaver(
+    clInstructions,
+    'cover-letter instructions',
+    apiUpdateClInstructions,
+    (sid, value) => ({
+      url: `/api/sessions/${sid}/cl-instructions`,
+      body: { cl_instructions: value },
+    }),
+  )
+
+  /** Await session text, sensitive values and model choices (blur, and
+   * before session switch / home so the last keystrokes aren't lost). */
   async function flushSessionText() {
-    await Promise.all([accSaver.flush(), instructionsSaver.flush()])
+    await Promise.all([
+      accSaver.flush(), instructionsSaver.flush(), clInstructionsSaver.flush(),
+      useSessionStore().flushPlaceholderValues(),
+      ..._modelPrefsSaves.values(),
+    ])
   }
 
   if (typeof window !== 'undefined') {
     window.addEventListener('pagehide', () => {
       accSaver.flushOnPageHide()
       instructionsSaver.flushOnPageHide()
+      clInstructionsSaver.flushOnPageHide()
     })
   }
 
   /** Set the boxes from a session load or reset without scheduling a save. */
   const replaceAcc = accSaver.replace
   const replaceAdditionalInstructions = instructionsSaver.replace
+  const replaceClInstructions = clInstructionsSaver.replace
+
+  /* ── model pickers, remembered per session ──────────────────────── */
+  let _applyingPrefs = false
+  const _modelPrefsSaves = new Map<string, Promise<void>>()
+
+  /** Set the four pickers from a session's saved choices without saving
+   * them back. A session with no saved choice keeps the current picker. */
+  function applyModelPrefs(prefs: ModelPrefs) {
+    const known = (k: string | undefined): k is string =>
+      k !== undefined && (k === '' || models.value.some((m) => m.key === k))
+    _applyingPrefs = true
+    try {
+      if (prefs.resume && known(prefs.resume)) model.value = prefs.resume
+      if (known(prefs.resume_retry)) retryModel.value = prefs.resume_retry
+      if (known(prefs.cl)) clModel.value = prefs.cl
+      if (known(prefs.cl_retry)) clRetryModel.value = prefs.cl_retry
+    } finally {
+      _applyingPrefs = false
+    }
+  }
+
+  // flush 'sync' so applyModelPrefs' flag covers exactly its own writes.
+  watch(
+    [model, retryModel, clModel, clRetryModel],
+    ([resume, resumeRetry, cl, clRetry]) => {
+      if (_applyingPrefs) return
+      const sessionId = useSessionStore().sessionId
+      if (!sessionId) return
+      const prefs = {
+        resume,
+        resume_retry: resumeRetry,
+        cl,
+        cl_retry: clRetry,
+      }
+      // A slower earlier PATCH must not overwrite a newer picker choice.
+      const previous = _modelPrefsSaves.get(sessionId) ?? Promise.resolve()
+      const saving = previous.then(async () => {
+        await apiUpdateModelPrefs(sessionId, prefs)
+      }).catch((err) => console.error('Could not save model choices', err))
+      _modelPrefsSaves.set(sessionId, saving)
+      void saving.finally(() => {
+        if (_modelPrefsSaves.get(sessionId) === saving) _modelPrefsSaves.delete(sessionId)
+      })
+    },
+    { flush: 'sync' },
+  )
+
+  async function loadVoiceGuide() {
+    try {
+      voiceGuide.value = await apiFetchVoiceGuide()
+    } catch {
+      voiceGuide.value = null
+    }
+  }
 
   async function loadModels() {
     try {
       const res: ModelsResponse = await apiFetchModels()
       models.value = res.models
       defaultModel.value = res.default_model
-      if (!model.value) model.value = res.default_model
+      if (!model.value) {
+        _applyingPrefs = true
+        model.value = res.default_model
+        _applyingPrefs = false
+      }
     } catch {
       /* backend not reachable — leave empty; session.bootstrap() waits for
        * /health before calling this, so this is only hit on a real failure */
@@ -332,13 +422,17 @@ export const usePipelineStore = defineStore('pipeline', () => {
     // Claim the slot before the request so double clicks can't start two.
     const pendingId = `pending-${Date.now()}`
     activeRun.value = { id: pendingId, kind, sessionId, stage: 'Starting', startedAt: Date.now() }
-    let started: RunStartResponse
+    let started: RunStartResponse | null
     try {
-      started = await start()
+      started = await useSessionStore().withSavedPlaceholderValues(sessionId, () =>
+        activeRun.value?.id === pendingId ? start() : Promise.resolve(null),
+      )
     } catch (e) {
-      if (activeRun.value?.id === pendingId) activeRun.value = null
+      if (activeRun.value?.id !== pendingId) return { status: 'dropped' }
+      activeRun.value = null
       throw e
     }
+    if (!started) return { status: 'dropped' }
     if (activeRun.value?.id !== pendingId) {
       // Cancelled (or session switched) while the start request was in flight.
       void _sendCancel(started.run_id).then((late) => {
@@ -511,6 +605,7 @@ export const usePipelineStore = defineStore('pipeline', () => {
       additional_instructions: additionalInstructions.value,
       final_instructions: finalInstructions.value,
       model: model.value || undefined,
+      retry_model: retryModel.value || undefined,
       moddeg: moddeg.value,
       faux: faux.value,
       pages: pages.value,
@@ -528,8 +623,9 @@ export const usePipelineStore = defineStore('pipeline', () => {
     const tz = userTimezone()
     const addl = additionalInstructions.value
     const fin = finalInstructions.value
+    const rModel = retryModel.value
     await _finishResume(_run<TailorResponse>('retry', sessionId, () =>
-      apiRetry(sessionId, outputId, tz, addl, fin),
+      apiRetry(sessionId, outputId, tz, addl, fin, rModel),
     ))
   }
 
@@ -561,11 +657,16 @@ export const usePipelineStore = defineStore('pipeline', () => {
     const clFmt = session.coverLetter?.uploaded ? session.coverLetter.file_format : 'txt'
     const effPages = clFmt === 'docx' || clFmt === 'tex' ? clPages.value : null
     const outputId = latestOutput.value.output_id
-    const tz = userTimezone()
-    const addl = additionalInstructions.value
-    const fin = finalInstructions.value
+    // Captured now: edits made while the run works only affect the next run.
+    const opts = {
+      pages: effPages,
+      timezone: userTimezone(),
+      model: clModel.value,
+      retryModel: clRetryModel.value,
+      clInstructions: clInstructions.value,
+    }
     await _finishCoverLetter(_run<CoverLetterResponse>('cover_letter', sessionId, () =>
-      apiGenerateCl(sessionId, outputId, effPages, tz, addl, fin),
+      apiGenerateCl(sessionId, outputId, opts),
     ))
   }
 
@@ -578,6 +679,7 @@ export const usePipelineStore = defineStore('pipeline', () => {
     jobPosting.value = ''
     replaceAcc('')
     replaceAdditionalInstructions('')
+    replaceClInstructions('')
     finalInstructions.value = ''
     latestClOutput.value = null
     clError.value = null
@@ -588,6 +690,14 @@ export const usePipelineStore = defineStore('pipeline', () => {
     models,
     defaultModel,
     model,
+    retryModel,
+    clModel,
+    clRetryModel,
+    applyModelPrefs,
+    clInstructions,
+    replaceClInstructions,
+    voiceGuide,
+    loadVoiceGuide,
     moddeg,
     faux,
     pages,

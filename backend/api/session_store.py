@@ -270,6 +270,22 @@ def update_placeholder_type(session_id: str, key: str, new_type: str, doc: str =
 
 
 @_locked
+def update_placeholder_value(session_id: str, key: str, value: str, doc: str = "resume") -> dict:
+    """Set a placeholder's ``value`` (the real text a sensitive token renders as).
+
+    Tokens in the template don't change, so the template stays valid.
+    """
+    data = _load(session_id)
+    root = _doc_root(data, doc)
+    ph = root["placeholders"].get(key)
+    if ph is None:
+        raise KeyError(key)
+    ph["value"] = value
+    _save(session_id, data)
+    return ph
+
+
+@_locked
 def remove_placeholder(session_id: str, key: str, doc: str = "resume") -> None:
     data = _load(session_id)
     root = _doc_root(data, doc)

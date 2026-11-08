@@ -153,6 +153,23 @@ function valueLines(value: string): string[] {
   return value.split('\n')
 }
 
+/* ── what the LLM saw / found (Changes tab) ──────────────────────────── */
+const showPosting = ref(false)
+const keywords = computed<string[]>(() => pipeline.latestOutput?.keywords ?? [])
+const missingKeywords = computed(() => new Set(pipeline.latestOutput?.keywords_missing ?? []))
+
+const DECLUTTER_LABEL: Record<string, string> = {
+  decluttered: 'pay, benefits and legal boilerplate removed',
+  cached: 'decluttered earlier for this posting, reused',
+  skipped: 'short posting, sent as is',
+  rejected: 'declutter result looked truncated, raw posting sent',
+}
+const declutterLabel = computed(() => {
+  const st = pipeline.latestOutput?.declutter_status ?? ''
+  if (st.startsWith('failed')) return 'declutter call failed, raw posting sent'
+  return DECLUTTER_LABEL[st] ?? st
+})
+
 /* ── cover letter ──────────────────────────────────────────────────── */
 const clView = ref<'output' | 'changes' | 'diff'>('output')
 
@@ -416,6 +433,49 @@ function onRetryButton() {
 
     <!-- Cover Letter -->
     <div v-else-if="activeTab === 'cover' && clOutput" class="p-5 space-y-3">
+      <!-- voice guide: recommend a personal one when the generic default is in use -->
+      <details
+        v-if="pipeline.voiceGuide && !pipeline.voiceGuide.custom"
+        open
+        class="rounded-lg border border-amber-800/50 bg-amber-950/30 px-3 py-2 text-[11px] text-amber-100/90 leading-relaxed"
+      >
+        <summary class="cursor-pointer font-semibold text-amber-200">
+          Recommended: create your own cover-letter voice guide
+        </summary>
+        <p class="mt-1">
+          Letters now use a generic voice. A guide written from your own edits makes them
+          sound like you. To make one:
+        </p>
+        <ol class="list-decimal ml-4 mt-1 space-y-0.5">
+          <li>Generate letters for a while, and rewrite each one the way you would actually send it. Keep your sent versions.</li>
+          <li>
+            Ask an AI coding agent (e.g. Claude Code) to compare the generated drafts (they are in
+            <code class="text-amber-200">backend/sessions/</code>) with your sent letters and write a Markdown
+            voice guide: how you open and close, your tone, what you always cut, how you handle gaps,
+            plus one or two example letters.
+          </li>
+          <li>
+            Save it as <code class="text-amber-200">{{ pipeline.voiceGuide.path }}</code>. That folder is
+            gitignored, and the file is read on every cover-letter call, so no restart is needed.
+          </li>
+        </ol>
+      </details>
+
+      <!-- what this letter used, and what the local checks did -->
+      <div class="flex items-center gap-2 flex-wrap text-[10px] text-gray-500">
+        <span v-if="clOutput.model">
+          model {{ clOutput.model }}<template v-if="clOutput.retry_count && clOutput.retry_model"> · retries {{ clOutput.retry_model }}</template>
+        </span>
+        <span
+          v-if="clOutput.voice_guide"
+          class="px-1.5 py-0.5 rounded"
+          :class="clOutput.voice_guide === 'custom' ? 'bg-teal-900/40 text-teal-300' : 'bg-gray-800 text-gray-400'"
+        >{{ clOutput.voice_guide === 'custom' ? 'your voice guide' : 'generic voice' }}</span>
+      </div>
+      <ul v-if="clOutput.checks?.length" class="space-y-0.5">
+        <li v-for="(c, i) in clOutput.checks" :key="i" class="text-[11px] text-amber-300/90">{{ c }}</li>
+      </ul>
+
       <!-- header row: badges + download + subtabs -->
       <div class="flex items-center gap-2 flex-wrap">
         <span class="px-1.5 py-0.5 rounded bg-teal-900/40 text-teal-300 text-[10px] font-semibold uppercase">
@@ -586,6 +646,39 @@ function onRetryButton() {
       </div>
     </div>
 
+    <!-- Cover Letter tab before any letter exists -->
+    <div v-else-if="activeTab === 'cover'" class="p-5 space-y-3">
+      <!-- voice guide: recommend a personal one when the generic default is in use -->
+      <details
+        v-if="pipeline.voiceGuide && !pipeline.voiceGuide.custom"
+        open
+        class="rounded-lg border border-amber-800/50 bg-amber-950/30 px-3 py-2 text-[11px] text-amber-100/90 leading-relaxed"
+      >
+        <summary class="cursor-pointer font-semibold text-amber-200">
+          Recommended: create your own cover-letter voice guide
+        </summary>
+        <p class="mt-1">
+          Letters now use a generic voice. A guide written from your own edits makes them
+          sound like you. To make one:
+        </p>
+        <ol class="list-decimal ml-4 mt-1 space-y-0.5">
+          <li>Generate letters for a while, and rewrite each one the way you would actually send it. Keep your sent versions.</li>
+          <li>
+            Ask an AI coding agent (e.g. Claude Code) to compare the generated drafts (they are in
+            <code class="text-amber-200">backend/sessions/</code>) with your sent letters and write a Markdown
+            voice guide: how you open and close, your tone, what you always cut, how you handle gaps,
+            plus one or two example letters.
+          </li>
+          <li>
+            Save it as <code class="text-amber-200">{{ pipeline.voiceGuide.path }}</code>. That folder is
+            gitignored, and the file is read on every cover-letter call, so no restart is needed.
+          </li>
+        </ol>
+      </details>
+
+      <p class="text-sm text-gray-500 italic">No cover letter yet for this output.</p>
+    </div>
+
     <!-- Diff -->
     <div v-else-if="activeTab === 'diff'" class="p-5 space-y-3">
       <!-- controls: stage selector + comparison-base toggle -->
@@ -690,6 +783,44 @@ function onRetryButton() {
 
     <!-- Changes Made -->
     <div v-else-if="activeTab === 'changes'" class="p-5 space-y-2">
+      <!-- what the first call found, and the posting it was given -->
+      <div
+        v-if="keywords.length || pipeline.latestOutput.posting_clean"
+        class="rounded-lg border border-gray-800 bg-gray-900/60 px-3 py-2 space-y-2"
+      >
+        <div v-if="keywords.length">
+          <p class="text-[10px] uppercase tracking-wider text-gray-500 mb-1">
+            Key words identified
+            <span class="normal-case tracking-normal text-gray-600">· page-fit retries try to keep these</span>
+          </p>
+          <div class="flex flex-wrap gap-1">
+            <span
+              v-for="kw in keywords"
+              :key="kw"
+              class="text-[11px] px-1.5 py-0.5 rounded border"
+              :class="missingKeywords.has(kw)
+                ? 'border-amber-800/60 bg-amber-950/40 text-amber-300'
+                : 'border-blue-900/60 bg-blue-950/40 text-blue-200'"
+              :title="missingKeywords.has(kw) ? 'Not in the final resume' : 'In the final resume'"
+            >{{ kw }}</span>
+          </div>
+        </div>
+        <div v-if="pipeline.latestOutput.posting_clean">
+          <button
+            type="button"
+            class="text-[11px] text-gray-400 hover:text-gray-200 transition-colors"
+            @click="showPosting = !showPosting"
+          >
+            {{ showPosting ? 'Hide' : 'Show' }} the job posting as the LLM saw it
+          </button>
+          <span class="text-[10px] text-gray-600 ml-1.5">({{ declutterLabel }})</span>
+          <pre
+            v-if="showPosting"
+            class="mt-1 max-h-64 overflow-y-auto whitespace-pre-wrap text-[11px] text-gray-300 bg-gray-950/60 rounded p-2"
+          >{{ pipeline.latestOutput.posting_clean }}</pre>
+        </div>
+      </div>
+
       <!-- multi-stage log -->
       <template v-if="log.length">
         <div

@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json
 import os
+from contextvars import ContextVar
 from typing import Optional
 from dotenv import load_dotenv
 
@@ -58,8 +59,14 @@ CLAUDE_MAX_TOKENS = 16_000
 # Opus 5 rejects it above effort "high" and Anthropic warns that Opus 5 with
 # thinking off can leak internal tags into text. Haiku 4.5 is extended-thinking
 # only (off by default; `adaptive` -> 400), so it gets no thinking/effort config.
-# KNOB llm.claude.effort: effort level sent to adaptive-thinking Claude models
+# KNOB llm.claude.effort: fallback effort for adaptive-thinking Claude models when a call names none
 CLAUDE_ADAPTIVE_EFFORT = "low"
+
+# Per-call effort override. ``ask`` / ``ask_json`` set it for the duration of
+# one call (callers pick it per call type, see ``EFFORT`` in LLM_CALL.py), so
+# provider handlers keep their fixed signatures. Only Claude models with
+# adaptive thinking read it today.
+_CALL_EFFORT: ContextVar[Optional[str]] = ContextVar("resumate_call_effort", default=None)
 
 # KNOB model.catalog: every selectable model: key, provider, model_id, pricing tier, Claude thinking flag
 MODELS: dict[str, dict] = {
@@ -161,7 +168,7 @@ def _claude_kwargs(
     if schema is not None:
         output_config["format"] = {"type": "json_schema", "schema": schema}
     if _claude_model_entry(model_id).get("thinking") == "adaptive":
-        output_config["effort"] = CLAUDE_ADAPTIVE_EFFORT
+        output_config["effort"] = _CALL_EFFORT.get() or CLAUDE_ADAPTIVE_EFFORT
     if output_config:
         kwargs["output_config"] = output_config
     return kwargs
@@ -457,13 +464,17 @@ def _resolve(model: str) -> tuple[str, str]:
 
 
 # Public API
-def ask(model: str, prompt: str, system: Optional[str] = None) -> str:
+def ask(
+    model: str, prompt: str, system: Optional[str] = None, effort: Optional[str] = None,
+) -> str:
     """Send *prompt* to *model* and return the plain-text response.
 
     Args:
         model:  A key from MODELS, e.g. ``"claude/sonnet-5"``.
         prompt: The user message to send.
         system: Optional system prompt / persona instruction.
+        effort: Optional thinking effort ("low" | "medium" | "high") for
+                models that support it; others ignore it.
 
     Returns:
         The model's response as a plain string.
@@ -479,9 +490,19 @@ def ask(model: str, prompt: str, system: Optional[str] = None) -> str:
     if handlers is None:
         raise ValueError(f"Unhandled provider: {provider!r}")
     text_handler, _ = handlers
-    return text_handler(model_id, prompt, system)
+    token = _CALL_EFFORT.set(effort)
+    try:
+        return text_handler(model_id, prompt, system)
+    finally:
+        _CALL_EFFORT.reset(token)
 
-def ask_json(model: str, prompt: str, schema: dict, system: Optional[str] = None) -> LLM_O:
+def ask_json(
+    model: str,
+    prompt: str,
+    schema: dict,
+    system: Optional[str] = None,
+    effort: Optional[str] = None,
+) -> dict:
     """Send *prompt* to *model* and return the response as a parsed dict.
 
     Args:
@@ -489,6 +510,8 @@ def ask_json(model: str, prompt: str, schema: dict, system: Optional[str] = None
         prompt: The user message to send.
         schema: A JSON Schema dict describing the expected response shape.
         system: Optional system prompt / persona instruction.
+        effort: Optional thinking effort ("low" | "medium" | "high") for
+                models that support it; others ignore it.
 
     Returns:
         Parsed ``dict`` whose structure matches *schema*.
@@ -505,7 +528,11 @@ def ask_json(model: str, prompt: str, schema: dict, system: Optional[str] = None
     if handlers is None:
         raise ValueError(f"Unhandled provider: {provider!r}")
     _, json_handler = handlers
-    return json_handler(model_id, prompt, schema, system)
+    token = _CALL_EFFORT.set(effort)
+    try:
+        return json_handler(model_id, prompt, schema, system)
+    finally:
+        _CALL_EFFORT.reset(token)
 
 
 # Class-based convenience wrapper

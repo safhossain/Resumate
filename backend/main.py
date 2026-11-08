@@ -112,7 +112,8 @@ def main(
     auto_retry: bool = False,
 ) -> None:
     
-    if "ollama" in model:
+    # -n mode calls main() without a model; only an explicit ollama/... key registers one.
+    if model and "ollama" in model:
         MODELS[model] = {"provider": "ollama", "model_id": model.replace("ollama", "").replace("/","").strip()}
         
     with open(PLACEHOLDERS_PATH, encoding="utf-8") as f:
@@ -185,7 +186,7 @@ def main(
                         print("  Pre-render: page info unavailable")
 
                     baseline_fields = fields
-                    print(f"  Baseline char budgets will be injected into first LLM call.")
+                    print("  (Informational only: the first LLM call no longer gets char budgets.)")
                 finally:
                     shutil.rmtree(tmp_dir, ignore_errors=True)
                 print()
@@ -195,10 +196,10 @@ def main(
             page_hint_for_llm = pages if Handler in PAGE_LIMIT_HANDLERS else None
             llm_response: LLM_O = CALL(
                 payload, model=model, page_hint=page_hint_for_llm,
-                baseline_fields=baseline_fields,
+                file_format="tex" if Handler is J2f else None,
             )
             mod_fields   = llm_response["placeholders"]
-            changes_made = llm_response["changes_made"]
+            changes_made = llm_response.get("changes_summary", "")
             print("--- LLM Response ---")
             print(json.dumps(llm_response, indent=2))
             print("--------------------\n")

@@ -98,9 +98,16 @@ retries once at double the cap when a reply hits `max_tokens` with no text.
 You are billed only for tokens generated, so a high cap is cheap.
 
 ### llm.claude.effort
-`output_config.effort` sent to models flagged `"thinking": "adaptive"`. Do not
-switch to `thinking: disabled`: Opus 5 rejects it above `high` effort. Haiku
-4.5 must get no effort or thinking keys (400 error).
+Fallback `output_config.effort` for models flagged `"thinking": "adaptive"`
+when a call names no effort (callers normally pass one, see `llm.effort`). Do
+not switch to `thinking: disabled`: Opus 5 rejects it above `high` effort.
+Haiku 4.5 must get no effort or thinking keys (400 error).
+
+### llm.effort
+`EFFORT` in `LLM_CALL.py`: thinking effort per call type (`tailor`,
+`cover_letter`, `retry`, `cover_letter_retry`, `declutter`, `repair`). Passed
+as `ask_json(..., effort=...)`; only adaptive-thinking Claude models use it.
+Writing calls get more thought than trimming calls.
 
 ### llm.deepseek.max_tokens
 DeepSeek output cap. V4 models reason by default and reasoning shares this
@@ -121,10 +128,12 @@ webapp loads it by absolute path in `backend/api/main.py`. The CLI relies on
 
 All prompt text is plain Python strings. Changing wording needs no other code
 change, but keep these rules:
-- `SYSTEM_PROMPT` is an f-string, so literal braces must be doubled (`{{{{`
-  renders as `{{`).
-- Retry sections are `.format()` templates, so literal braces must be doubled
-  and `{slot}` names must match the `.format()` call.
+- Prompts are plain strings (no f-strings, no `.format()`). Slots are
+  `@@NAME@@` markers filled with `.replace()` (`build_system_prompt`, page
+  target sections), so braces need no doubling.
+- Separation of duties: the first call does all content work; page-fit edit
+  prompts get no ACC or posting. Keep layout talk out of the first call and
+  tailoring rules out of the retries.
 - `mod_deg_examples.py` text must contain no `{` or `}` at all.
 - Typography rules (no em/en dashes, no emojis) appear in both the resume and
   the cover-letter prompts. Change both.
@@ -133,21 +142,39 @@ change, but keep these rules:
 prints the raw reply without writing files (needs the venv and API key).
 
 ### prompt.resume.system
-Main resume-tailoring rules: input/output description, mod_deg and faux
-semantics, key rules, skills balance, typography, failure guards. The
-`changes_made` / `changes_summary` wording lives here too (see "Add a field to
-the LLM output" in `docs/RECIPES.md` before adding an output field).
+First tailoring call (`SYSTEM_PROMPT`, assembled by `build_system_prompt`):
+role, input, method, output (`placeholders`, `key_words_identified`,
+`changes_summary`), skills balance, truth/faux, tokens, typography, then the
+mod_deg guide for this call's level. See "Add a field to the LLM output" in
+`docs/RECIPES.md` before adding an output field.
 
 ### prompt.resume.page
-Appended to the first call when a page target is set: PAGE TARGET plus the
-REMOVE_BULLETPOINT rules. `_BASELINE_METRICS_SECTION` just below adds
-per-placeholder character budgets from the pre-render.
+`_PAGE_HINT_SECTION`: one soft PAGE TARGET paragraph plus REMOVE_BULLETPOINT,
+appended to the first call for paged formats. No layout metrics: fitting is
+the page-fit edits' job.
 
 ### prompt.resume.retry
-`_RETRY_PAGE_SECTION` (first page-fit retry) and `_SECOND_RETRY_SECTION` (MBP
-targeted). Per-format text comes from `_FIRST_RETRY_SLOTS` /
-`_SECOND_RETRY_SLOTS` (False = docx, True = tex). `_format_mbp_analysis` builds
-the line-budget block both retries embed.
+`RETRY_SYSTEM`: the page-fit editor used by the automatic and manual retries
+(`RETRY`). Returns edits only (key enum from `build_retry_schema`).
+`_format_mbp_analysis` and `_format_lengths` build the layout text appended
+to the user prompt. `CALL_RETRY*` are thin CLI-shape wrappers.
+
+### prompt.resume.keyword_repair
+`KEYWORD_REPAIR_SYSTEM`: after a page-fit edit that fits but removed key
+words, one call puts them back; edits longer than the current value are
+dropped in code and the repair is kept only if the render still fits.
+
+### prompt.declutter
+`DECLUTTER_SYSTEM` in `POSTING_CALL.py`: what the posting declutter removes
+(pay, benefits, EEO/accommodation, privacy, application boilerplate) and
+keeps verbatim. No qualitative work. Runs on the retry model.
+
+### declutter.min_chars
+Postings shorter than this skip the declutter call and are sent as is.
+
+### declutter.min_keep
+A declutter result shorter than this share of the raw posting is rejected
+(the model summarized instead of deleting); the raw posting is sent.
 
 ### prompt.resume.tex
 LaTeX rules appended for `.tex` resumes: return inner text only, never add
@@ -161,15 +188,37 @@ Used by the resume and cover-letter calls through `append_user_instructions`.
 
 ### prompt.moddeg_guide
 Rubric plus one-line examples that anchor what each mod_deg level means, for
-`faux=false` and `faux=true`. Must stay brace-free. Covers all five levels, so
-it changes whenever `moddeg.levels` does.
+`faux=false` and `faux=true`. `mod_deg_guide(level, faux)` sends only the
+call's faux axis and the examples for level +/- 1. Must stay brace-free.
+Covers all five levels, so it changes whenever `moddeg.levels` does.
 
 ### prompt.cover_letter
-Cover-letter prompts in `COVER_LETTER_CALL.py`: `_SHARED_RULES`,
-`_TEMPLATE_SYSTEM`, `_ACTIONS_PROTOCOL` (docx table actions),
-`_FREEFORM_SYSTEM` (letter structure and the 250-400 word length),
-`_PAGE_TARGET_SECTION` and `_RETRY_SECTION`. mod_deg does not apply to cover
-letters.
+Cover-letter prompts in `COVER_LETTER_CALL.py`: `_CORE`, `_TEMPLATE_SECTION`,
+`_LIST_TABLES_SECTION` (requirement tables as row lists), `_ACTIONS_PROTOCOL`
+(other docx tables), `_FREEFORM_SECTION` (200-350 words), and
+`_PAGE_TARGET_SECTION`. The VOICE GUIDE (`cover_letter.voice_guide`) is
+appended last. mod_deg does not apply to cover letters.
+
+### prompt.cover_letter.retry
+`CL_RETRY_SYSTEM`: cover-letter page-fit editor (edits + full row lists),
+run on the CL retry model.
+
+### prompt.cover_letter.repair
+`CL_REPAIR_SYSTEM`: rewrites values flagged by `checks.cl_strip_list`.
+
+### cover_letter.voice_guide
+`VOICE_GUIDE_PATH` (personal, `backend/resources/cover_letter_voice.md`,
+gitignored) and `DEFAULT_VOICE_GUIDE_PATH` (generic, committed). Read on every
+call; redacted with the sensitive values before sending.
+
+### checks.typography
+`output_checks.py`: dash and emoji characters fixed locally in LLM output,
+unless the user's original value already used them.
+
+### checks.cl_strip_list
+`_STRIP_PATTERNS` in `output_checks.py`: cover-letter patterns (dollar
+amounts, percentages, headcounts, rankings, "exactly", requisition numbers)
+that trigger one repair call.
 
 ## Rewrite controls
 

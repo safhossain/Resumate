@@ -350,3 +350,109 @@ def describe_action(action: dict) -> str:
     if kind == "edit_cell":
         return f"edit_cell T{ti}[{ri}][{action.get('col_index')}] -> \"{action.get('new_text', '')}\""
     return f"unknown action {kind!r}"
+
+
+# ── requirement ("list") tables ─────────────────────────────────────
+#
+# A docx table whose data rows consist ONLY of tailor-placeholder cells (one
+# {{ key }} token per cell, every cell) is a requirement table: the cover-
+# letter LLM writes its rows as a free-length list instead of filling a fixed
+# grid. The router fills the existing placeholder rows through the normal
+# render (tokens), then this module adds rows (cloned from the last block row,
+# so formatting carries over) or deletes surplus ones. An empty list removes
+# the whole table.
+
+# KNOB-MIRROR delimiters: a requirement-table cell is exactly one {{ key }} token
+_SINGLE_TOKEN_RE = re.compile(r"^\s*\{\{\s*([A-Za-z0-9_]+)\s*\}\}\s*$")
+
+
+def find_list_tables(state: list[dict], tailor_keys: set[str]) -> list[dict]:
+    """Detect requirement tables in a template's table *state*.
+
+    Returns ``[{id, table_index, first_row, last_row, cols, header,
+    cell_keys}]`` where rows first_row..last_row (inclusive) form the first
+    contiguous block of all-placeholder rows, ``cell_keys[r][c]`` is the key in
+    that block cell and ``header`` holds the text of the rows above the block.
+    """
+    found: list[dict] = []
+    for t in state:
+        block: list[int] = []
+        keys: list[list[str]] = []
+        for ri, row in enumerate(t["cells"]):
+            row_keys = []
+            for cell in row:
+                m = _SINGLE_TOKEN_RE.match(cell["text"] or "")
+                if not m or m.group(1) not in tailor_keys:
+                    row_keys = []
+                    break
+                row_keys.append(m.group(1))
+            if row_keys and len(set(row_keys)) == len(row_keys):
+                if block and ri != block[-1] + 1:
+                    break  # only the first contiguous block
+                block.append(ri)
+                keys.append(row_keys)
+            elif block:
+                break
+        if not block:
+            continue
+        ti = t["table_index"]
+        found.append({
+            "id": f"T{ti}",
+            "table_index": ti,
+            "first_row": block[0],
+            "last_row": block[-1],
+            "cols": t["cols"],
+            "header": [[c["text"] for c in t["cells"][ri]] for ri in range(block[0])],
+            "cell_keys": keys,
+        })
+    return found
+
+
+def list_table_context(lt: dict, rows: list[list[str]]) -> dict:
+    """Template context for *lt*'s placeholder cells: the first rows fill the
+    existing block; block rows without a matching list row render empty (they
+    are deleted afterwards by ``apply_list_tables``)."""
+    ctx: dict = {}
+    for ri, row_keys in enumerate(lt["cell_keys"]):
+        row = rows[ri] if ri < len(rows) else None
+        for ci, key in enumerate(row_keys):
+            ctx[key] = (row[ci] if row and ci < len(row) else "") if row else ""
+    return ctx
+
+
+def apply_list_tables(doc_path: Path, list_tables: list[dict], rows: dict[str, list[list[str]]]) -> None:
+    """After render: add / delete rows (or the whole table) so each requirement
+    table holds exactly its list rows. Tables are processed last to first so a
+    removed table never shifts the index of one still to do."""
+    from docx import Document
+
+    todo = [lt for lt in list_tables if lt["id"] in rows]
+    if not todo:
+        return
+    doc = Document(str(doc_path))
+    changed = False
+    for lt in sorted(todo, key=lambda x: x["table_index"], reverse=True):
+        want = rows[lt["id"]]
+        table = doc.tables[lt["table_index"]]
+        block_len = lt["last_row"] - lt["first_row"] + 1
+        if not want:
+            tbl = table._tbl
+            tbl.getparent().remove(tbl)
+            changed = True
+            continue
+        if len(want) < block_len:
+            for ri in range(lt["last_row"], lt["first_row"] + len(want) - 1, -1):
+                _delete_row(table, ri)
+            changed = True
+        elif len(want) > block_len:
+            anchor = table.rows[lt["last_row"]]._tr
+            for extra in want[block_len:]:
+                new_tr = copy.deepcopy(anchor)
+                anchor.addnext(new_tr)
+                anchor = new_tr
+                new_row = next(r for r in table.rows if r._tr is new_tr)
+                for cell, text in zip(new_row.cells, extra):
+                    _set_cell_text_keep_format(cell, text)
+            changed = True
+    if changed:
+        doc.save(str(doc_path))

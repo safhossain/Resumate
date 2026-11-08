@@ -11,8 +11,17 @@ Design decisions (see Generate-CoverLetter plan + discussion):
   Actions are validated against the template's table state (placeholder-cell
   guard included) and applied AFTER docxtpl rendering (order proven in the
   table-actions prototype).
-- Page constraints (docx/tex uploads only): up to 2 automatic retries — no
-  manual retries for cover letters. txt has no pages.
+- Models: the letter has its own model and retry model (request fields;
+  default = the resume output's model). The resume's Additional / Final
+  Instructions are not sent; the letter has its own instructions box.
+- Voice: a voice guide (personal file, or the generic default) is part of
+  every letter call's system prompt, redacted like the ACC.
+- Requirement tables: a docx table whose data rows are all placeholders is
+  written as a free-length row list (``table_actions.find_list_tables``).
+- Local checks: typography is fixed locally; a strip-list hit (dollar
+  amounts, headcounts, rankings, "exactly", ...) triggers one repair call.
+- Page constraints (docx/tex uploads only): up to 2 automatic page-fit edits
+  with the retry model, no manual retries for cover letters. txt has no pages.
 - Failure isolation: CL runs never touch resume outputs; resume retries never
   delete CL outputs (separate outputs_cl/ directory) — they only mark the CL
   stale.
@@ -30,10 +39,19 @@ from pathlib import Path
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
 from backend.constants import REMOVE_SENTINEL
-from backend.llm_integration.COVER_LETTER_CALL import CL_CALL_FREEFORM, CL_CALL_TEMPLATE
+from backend.llm_integration.COVER_LETTER_CALL import (
+    CL_CALL_FREEFORM,
+    CL_CALL_TEMPLATE,
+    CL_REPAIR,
+    CL_RETRY,
+    cell_key,
+    load_voice_guide,
+    voice_guide_status,
+)
 from backend.llm_integration.LLM_CALL import DEFAULT_MODEL, MODELS
-from backend.pipeline import build_context, build_run_meta, page_info_for
-from backend.sensitive_scan import scrub_acc
+from backend.llm_integration.output_checks import strip_list_hits
+from backend.pipeline import analyze_for, build_context, build_run_meta, page_info_for
+from backend.sensitive_scan import redact, scrub_acc
 
 from ..reserved_placeholders import RESERVED_SENSITIVE_KEYS
 from ..models import (
@@ -45,6 +63,7 @@ from ..models import (
     RunStartResponse,
     PageInfoResponse,
     TableActionLogEntry,
+    VoiceGuideStatus,
 )
 from ..preview import render_preview_html
 from .. import runs, session_store, table_actions
@@ -56,8 +75,10 @@ from .tailor import (
     _normalize_tex_values,
     _session_or_404,
     _split_placeholder_dicts,
+    resolve_model_or_400,
     snapshot_template,
     start_snapshot_run,
+    target_line,
 )
 from .upload import (
     _count_hidden_hazards,
@@ -233,7 +254,15 @@ def _txt_preview(text: str) -> str:
     return f'<pre style="white-space:pre-wrap;">{html_mod.escape(text)}</pre>'
 
 
+
+
 # ── generate ────────────────────────────────────────────────────────
+
+
+@router.get("/cover-letter/voice-guide", response_model=VoiceGuideStatus)
+def get_voice_guide_status():
+    """Whether a personal voice guide is in use (the UI recommends one if not)."""
+    return VoiceGuideStatus(**voice_guide_status())
 
 
 @router.post("/cover-letter/generate", response_model=RunStartResponse, status_code=202)
@@ -244,11 +273,16 @@ def generate_cover_letter(req: CoverLetterGenerateRequest):
 
     resume_output = _resume_output_or_400(req.session_id, req.output_id)
 
-    model = resume_output.get("model") or DEFAULT_MODEL
-    if model not in MODELS:
-        model = DEFAULT_MODEL
+    resume_model = resume_output.get("model")
+    model = resolve_model_or_400(req.model, resume_model if resume_model in MODELS else DEFAULT_MODEL)
+    retry_model = resolve_model_or_400(req.retry_model, model)
     faux = bool(resume_output.get("faux"))
-    job_posting = resume_output.get("job_posting") or ""
+    # The posting as the resume call saw it (decluttered when available).
+    job_posting = resume_output.get("posting_clean") or resume_output.get("job_posting") or ""
+    target = target_line(
+        resume_output.get("posting_company") or "", resume_output.get("posting_role") or "",
+    )
+    keywords = resume_output.get("keywords") or []
     acc = resume_output.get("acc") or ""
 
     masked_resume = _masked_resume_text(req.session_id, session, resume_output)
@@ -256,27 +290,34 @@ def generate_cover_letter(req: CoverLetterGenerateRequest):
     cl = session.get("cover_letter")
 
     # Backstop: redact the resume's and the cover letter's sensitive values
-    # from the ACC before either generation mode sends it to the LLM.
+    # from the ACC and the voice guide before either mode sends them.
     _, resume_sensitive = _split_placeholder_dicts(session["placeholders"], timezone=req.timezone)
     scan_values = list(resume_sensitive.items())
     if cl and cl.get("placeholders"):
         _, cl_sensitive = _split_placeholder_dicts(cl["placeholders"], timezone=req.timezone)
         scan_values += list(cl_sensitive.items())
     acc = scrub_acc(acc, scan_values, where=req.session_id, skip=RESERVED_SENSITIVE_KEYS)
+    voice_text, voice_source = load_voice_guide()
+    voice_text, voice_hits = redact(voice_text, scan_values, skip=RESERVED_SENSITIVE_KEYS)
+    if voice_hits:
+        print(
+            f"VOICE GUIDE SCAN [{req.session_id}]: redacted sensitive value(s) for "
+            f"{', '.join(voice_hits)} before the LLM call"
+        )
+
+    common = dict(
+        model=model, retry_model=retry_model, faux=faux, job_posting=job_posting,
+        target=target, keywords=keywords, acc=acc, masked_resume=masked_resume,
+        voice_text=voice_text, voice_source=voice_source,
+    )
 
     def prepare(workdir: Path):
         if cl and cl.get("uploaded"):
             _reject_cl_hazards(cl)
             template_path = snapshot_template(req.session_id, cl, "cover_letter", workdir)
-            return lambda ctx: _generate_template_mode(
-                ctx, req, cl, template_path, model=model, faux=faux,
-                job_posting=job_posting, acc=acc, masked_resume=masked_resume,
-            )
+            return lambda ctx: _generate_template_mode(ctx, req, cl, template_path, **common)
         resume_phs = resume_output.get("placeholders_snapshot") or session["placeholders"]
-        return lambda ctx: _generate_freeform_mode(
-            ctx, req, resume_phs, model=model, faux=faux,
-            job_posting=job_posting, acc=acc, masked_resume=masked_resume,
-        )
+        return lambda ctx: _generate_freeform_mode(ctx, req, resume_phs, **common)
 
     return start_snapshot_run(req.session_id, "cover_letter", prepare)
 
@@ -308,6 +349,66 @@ def _commit_cl_output(session_id: str, output_info: dict, *, freeform: bool) -> 
         session_store.add_cl_output(session_id, output_info)
 
 
+# ── requirement-table value plumbing ───────────────────────────────
+
+
+def _flat_values(placeholders: dict, list_tables: list[dict], rows: dict) -> dict:
+    """Placeholders + every requirement-table cell under its ``cell_key``."""
+    flat = dict(placeholders)
+    for lt in list_tables:
+        for ri, row in enumerate(rows.get(lt["id"], []), start=1):
+            for ci, cell in enumerate(row, start=1):
+                flat[cell_key(lt["id"], ri, ci)] = cell
+    return flat
+
+
+def _unflatten(flat: dict, placeholders: dict, list_tables: list[dict], rows: dict) -> tuple[dict, dict]:
+    new_ph = {k: flat.get(k, v) for k, v in placeholders.items()}
+    new_rows = {
+        lt["id"]: [
+            [flat.get(cell_key(lt["id"], ri, ci), cell) for ci, cell in enumerate(row, start=1)]
+            for ri, row in enumerate(rows.get(lt["id"], []), start=1)
+        ]
+        for lt in list_tables
+    }
+    return new_ph, new_rows
+
+
+def _diff_fields(placeholders: dict, list_tables: list[dict], rows: dict) -> dict:
+    """Stage snapshot for diffs: rows land on the original cell keys (a dropped
+    row diffs as removed); rows beyond the template's block get new keys."""
+    out = dict(placeholders)
+    for lt in list_tables:
+        want = rows.get(lt["id"], [])
+        for ri, row_keys in enumerate(lt["cell_keys"]):
+            for ci, key in enumerate(row_keys):
+                out[key] = want[ri][ci] if ri < len(want) and ci < len(want[ri]) else ""
+        for ri in range(len(lt["cell_keys"]), len(want)):
+            for ci, cell in enumerate(want[ri]):
+                out[f"{lt['id']}_row{ri + 1}_col{ci + 1}"] = cell
+    return out
+
+
+def _strip_list_check(ctx, *, values: dict, voice_text: str, model: str, label: str) -> tuple[dict, list[str]]:
+    """One repair call when *values* (a flat map) hit the voice guide's strip
+    list. Returns (values, notes). A repair failure keeps the values."""
+    hits = strip_list_hits(values)
+    if not hits:
+        return values, []
+    flagged = ", ".join(f"{k} ({'/'.join(v)})" for k, v in hits.items())
+    ctx.checkpoint(f"Repairing voice-rule breaks: calling {model}", llm=True)
+    try:
+        rep = CL_REPAIR(values=values, hits=hits, voice_guide=voice_text, model=model)
+    except Exception as exc:  # optional step
+        print(f"CL REPAIR FAILED [{label}]: {exc}")
+        return values, [f"Voice-rule repair failed ({exc}); flagged: {flagged}."]
+    still = strip_list_hits({k: rep["values"][k] for k in hits})
+    note = f"Voice-rule repair rewrote {len(rep['changed'])} value(s) flagged for {flagged}."
+    if still:
+        note += f" Still flagged: {', '.join(still)}."
+    return rep["values"], [note]
+
+
 def _generate_template_mode(
     ctx: runs.RunContext,
     req: CoverLetterGenerateRequest,
@@ -315,13 +416,19 @@ def _generate_template_mode(
     template_path: Path,
     *,
     model: str,
+    retry_model: str,
     faux: bool,
     job_posting: str,
+    target: str,
+    keywords: list[str],
     acc: str,
     masked_resume: str,
+    voice_text: str,
+    voice_source: str,
 ) -> CoverLetterResponse:
     fmt = cl["file_format"]
     out_dir = ctx.workdir
+    handler_cls = _handler_class(fmt)
 
     fields, sensitive_fields = _split_placeholder_dicts(
         cl["placeholders"], timezone=req.timezone,
@@ -329,21 +436,32 @@ def _generate_template_mode(
     handler = _handler_for(fmt, template_path, out_dir)
     cl_full_text = handler.get_resume_str()
 
-    # Table actions: docx only, and only when the document actually has tables.
-    pre_state: list[dict] | None = None
+    # Docx tables: requirement tables (all-placeholder rows) become row lists;
+    # any other table keeps the table-action protocol.
+    list_tables: list[dict] = []
+    action_state: list[dict] | None = None
     if fmt == "docx":
         state = table_actions.extract_state(template_path)
-        pre_state = state if state else None
+        list_tables = table_actions.find_list_tables(state, set(fields))
+        for lt in list_tables:
+            lt["current_rows"] = [[fields[k] for k in row] for row in lt["cell_keys"]]
+        list_indices = {lt["table_index"] for lt in list_tables}
+        if any(t["table_index"] not in list_indices for t in state):
+            action_state = state
+    cell_keys = {k for lt in list_tables for row in lt["cell_keys"] for k in row}
+    llm_fields = {k: v for k, v in fields.items() if k not in cell_keys}
 
     # Page constraints only exist for paged formats.
     pages = req.pages if fmt in ("docx", "tex") else None
 
     payload = {
         "cover_letter": cl_full_text,
-        "placeholders": fields,
+        "placeholders": llm_fields,
         "tailored_resume": masked_resume,
         "job_posting": job_posting,
+        "target": target or "(not stated)",
         "acc": acc,
+        "keywords": keywords,
         "faux": faux,
     }
 
@@ -353,88 +471,97 @@ def _generate_template_mode(
         model=model, posting="web-cl", mod_deg_value="na", faux=faux, timestamp=run_ts,
     )
 
-    changes_log: list[ChangeLogEntry] = []
+    ctx.checkpoint(f"Calling {model}", llm=True)
+    # Same contract as /tailor: provider failures are a 502 with the real
+    # message (and logged in full), not an opaque ASGI 500.
+    resp = _llm_or_502(
+        f"CL {req.session_id} model={model}", CL_CALL_TEMPLATE,
+        payload, model=model, page_hint=pages,
+        table_state=action_state, list_tables=list_tables,
+        voice_guide=voice_text, cl_instructions=req.cl_instructions,
+    )
+    ctx.checkpoint("Checking the letter")
+    ph = {k: (resp["placeholders"].get(k) or v) for k, v in llm_fields.items()}
+    if fmt == "tex":
+        ph = _normalize_tex_values(ph, llm_fields)
+    rows: dict = resp["tables"]
+
+    flat, checks = _strip_list_check(
+        ctx, values=_flat_values(ph, list_tables, rows), voice_text=voice_text,
+        model=model, label=f"CL {req.session_id}",
+    )
+    ph, rows = _unflatten(flat, ph, list_tables, rows)
+
+    # Table actions (non-requirement tables only), validated once against the
+    # template's tables and re-applied to every render of this run.
+    valid_actions: list[dict] = []
     action_log: list[TableActionLogEntry] = []
-    base_fields = dict(fields)
-    stages: list[dict] = []
-
-    output_path: Path | None = None
-    page_info_resp: PageInfoResponse | None = None
-    mod_fields: dict = {}
-    retry_count = 0
-
-    attempt = 0
-    retry_info: dict | None = None
-    while True:
-        ctx.checkpoint(
-            f"Calling {model}" if attempt == 0
-            else f"Page-fit retry #{attempt}: calling {model}",
-            llm=True,
-        )
-        # Same contract as /tailor: provider failures are a 502 with the
-        # real message (and logged in full), not an opaque ASGI 500.
-        resp = _llm_or_502(
-            f"CL {req.session_id} model={model} attempt={attempt}", CL_CALL_TEMPLATE,
-            payload, model=model, page_hint=pages,
-            table_state=pre_state, retry_info=retry_info,
-            additional_instructions=req.additional_instructions,
-            final_instructions=req.final_instructions,
-        )
-        ctx.checkpoint("Rendering")
-        mod_fields = resp.get("placeholders") or {}
-        # Guard: only accept known keys, fill any the LLM dropped.
-        mod_fields = {k: mod_fields.get(k, v) for k, v in fields.items()}
-        if fmt == "tex":
-            mod_fields = _normalize_tex_values(mod_fields, fields)
-
-        proposed_actions = resp.get("actions") or []
-        valid_actions: list[dict] = []
-        action_log = []
-        if pre_state is not None and proposed_actions:
-            vr = table_actions.validate_actions(proposed_actions, pre_state)
-            valid_actions = vr.valid
-            for a in vr.valid:
+    proposed = resp.get("actions") or []
+    if action_state is not None and proposed:
+        list_indices = {lt["table_index"] for lt in list_tables}
+        allowed = []
+        for a in proposed:
+            if a.get("table_index") in list_indices:
                 action_log.append(TableActionLogEntry(
-                    description=table_actions.describe_action(a), status="applied",
+                    description=table_actions.describe_action(a), status="rejected",
+                    reason="requirement tables are written through their row list",
                 ))
-            for a, reason in vr.rejected:
-                action_log.append(TableActionLogEntry(
-                    description=table_actions.describe_action(a),
-                    status="rejected",
-                    reason=reason,
-                ))
+            else:
+                allowed.append(a)
+        vr = table_actions.validate_actions(allowed, action_state)
+        valid_actions = vr.valid
+        for a in vr.valid:
+            action_log.append(TableActionLogEntry(
+                description=table_actions.describe_action(a), status="applied",
+            ))
+        for a, reason in vr.rejected:
+            action_log.append(TableActionLogEntry(
+                description=table_actions.describe_action(a), status="rejected", reason=reason,
+            ))
 
-        stage = "initial" if attempt == 0 else "auto_retry"
-        label = (
-            "Cover letter — initial generation" if attempt == 0
-            else f"Cover letter — page-fit retry #{attempt}"
-        )
-        changes_log.append(ChangeLogEntry(
-            stage=stage, label=label,
-            text=resp.get("changes_made", ""),
-            summary=resp.get("changes_summary", ""),
-        ))
-        stages.append({"stage": stage, "label": label, "fields": dict(mod_fields)})
-
-        clean_ctx = build_context(mod_fields, sensitive_fields)
-        attempt_handler = _handler_for(fmt, template_path, out_dir)
-        suffix = "" if attempt == 0 else f"_retry{attempt}"
+    def render(cur_ph: dict, cur_rows: dict, suffix: str) -> Path:
+        values = dict(cur_ph)
+        for lt in list_tables:
+            values.update(table_actions.list_table_context(lt, cur_rows.get(lt["id"], [])))
+        clean_ctx = build_context(values, sensitive_fields)
         try:
-            output_path = attempt_handler.post_llm_process(
+            path = _handler_for(fmt, template_path, out_dir).post_llm_process(
                 clean_ctx, metadata={**run_meta, "suffix": suffix},
             )
         except RuntimeError as exc:
             raise HTTPException(500, f"Cover letter render failed: {exc}")
-
-        # Table actions are applied AFTER rendering (template tokens must be
-        # resolved first — proven order from the prototype).
+        # Table changes are applied AFTER rendering (template tokens must be
+        # resolved first): actions on other tables, then requirement rows.
         if valid_actions:
-            table_actions.apply_actions_to_file(output_path, valid_actions)
+            table_actions.apply_actions_to_file(path, valid_actions)
+        if list_tables:
+            table_actions.apply_list_tables(path, list_tables, cur_rows)
+        return path
 
-        if not pages:
-            break
+    def row_note(cur_rows: dict) -> str:
+        if not list_tables:
+            return ""
+        counts = ", ".join(f"{len(cur_rows.get(lt['id'], []))} row(s)" for lt in list_tables)
+        return f" Requirement table: {counts}."
+
+    base_fields = dict(fields)
+    changes_log: list[ChangeLogEntry] = [ChangeLogEntry(
+        stage="initial", label="Cover letter — initial generation",
+        summary=(resp.get("changes_summary", "") + row_note(rows)).strip(),
+    )]
+    stages: list[dict] = [{
+        "stage": "initial", "label": "Cover letter — initial generation",
+        "fields": _diff_fields(ph, list_tables, rows),
+    }]
+
+    ctx.checkpoint("Rendering")
+    output_path = render(ph, rows, "")
+    page_info_resp: PageInfoResponse | None = None
+    retry_count = 0
+    attempt = 0
+    while pages:
         ctx.checkpoint("Checking page count")
-        pi = page_info_for(_handler_class(fmt), output_path)
+        pi = page_info_for(handler_cls, output_path)
         if pi is None:
             break
         within = pi["page_count"] <= pages
@@ -451,18 +578,42 @@ def _generate_template_mode(
 
         attempt += 1
         retry_count = attempt
-        retry_info = {
-            "attempt": attempt,
-            "max_attempts": _MAX_AUTO_RETRIES,
-            "actual_pages": pi["page_count"],
-            "target_pages": pages,
-            "last_page_fill_pct": pi["last_page_fill_pct"],
-        }
-        # Feed the LLM its own previous values so it trims from there.
-        payload = {**payload, "placeholders": mod_fields}
+        ctx.checkpoint("Analyzing layout for the page-fit edit")
+        mbp = analyze_for(handler_cls, output_path, _flat_values(ph, list_tables, rows))
+        ctx.checkpoint(f"Page-fit edit #{attempt}: calling {retry_model}", llm=True)
+        fit = _llm_or_502(
+            f"CL {req.session_id} model={retry_model} retry={attempt}", CL_RETRY,
+            cover_letter=cl_full_text,
+            placeholders=ph,
+            list_tables=list_tables,
+            rows=rows,
+            actual_pages=pi["page_count"],
+            target_pages=pages,
+            last_page_fill_pct=pi["last_page_fill_pct"],
+            attempt=attempt,
+            max_attempts=_MAX_AUTO_RETRIES,
+            mbp_analysis=mbp,
+            target=target,
+            model=retry_model,
+            cl_instructions=req.cl_instructions,
+        )
+        ph = fit["placeholders"]
+        if fmt == "tex":
+            ph = _normalize_tex_values(ph, llm_fields)
+        if list_tables:
+            rows = fit["tables"]
+        label = f"Cover letter — page-fit edit #{attempt}"
+        changes_log.append(ChangeLogEntry(
+            stage="auto_retry", label=label,
+            summary=(fit.get("changes_summary", "") + row_note(rows)).strip(),
+        ))
+        stages.append({"stage": "auto_retry", "label": label, "fields": _diff_fields(ph, list_tables, rows)})
+        ctx.checkpoint("Rendering page-fit edit")
+        output_path = render(ph, rows, f"_retry{attempt}")
 
     ctx.checkpoint("Building preview")
     preview_html = render_preview_html(output_path, fmt)
+    mod_fields = _diff_fields(ph, list_tables, rows)
 
     output_info = {
         "output_id": output_id,
@@ -475,7 +626,11 @@ def _generate_template_mode(
         "file_path": str(output_path),
         "based_on_output_id": req.output_id,
         "mod_fields": mod_fields,
+        "table_rows": rows,
         "model": model,
+        "retry_model": retry_model,
+        "voice_guide": voice_source,
+        "checks": checks,
         "faux": faux,
         "pages": pages,
         "retry_count": retry_count,
@@ -495,13 +650,16 @@ def _generate_template_mode(
         download_url=f"/api/output/{req.session_id}/{output_id}/download",
         page_info=page_info_resp,
         retry_count=retry_count,
-        changes_made=changes_log[-1].text if changes_log else None,
         changes_summary=(changes_log[-1].summary or None) if changes_log else None,
         changes_log=changes_log,
         stage_diffs=_build_stage_diffs(base_fields, stages),
         table_actions=action_log,
         based_on_output_id=req.output_id,
         stale=False,
+        model=model,
+        retry_model=retry_model,
+        voice_guide=voice_source,
+        checks=checks,
     )
 
 
@@ -511,15 +669,21 @@ def _generate_freeform_mode(
     resume_placeholders: dict,
     *,
     model: str,
+    retry_model: str,
     faux: bool,
     job_posting: str,
+    target: str,
+    keywords: list[str],
     acc: str,
     masked_resume: str,
+    voice_text: str,
+    voice_source: str,
 ) -> CoverLetterResponse:
     """No uploaded cover letter → LLM writes a fresh plain-text letter.
 
     The LLM never sees personal details: it writes neutral markers (one per
     sensitive resume placeholder) that are substituted locally afterwards.
+    A .txt letter has no pages, so the retry model is unused here.
     """
     session_id = req.session_id
 
@@ -531,20 +695,28 @@ def _generate_freeform_mode(
     payload = {
         "tailored_resume": masked_resume,
         "job_posting": job_posting,
+        "target": target or "(not stated)",
         "acc": acc,
+        "keywords": keywords,
         "faux": faux,
     }
     ctx.checkpoint(f"Calling {model}", llm=True)
     resp = _llm_or_502(
         f"CL {session_id} model={model} mode=freeform", CL_CALL_FREEFORM,
         payload, markers, model=model,
-        additional_instructions=req.additional_instructions,
-        final_instructions=req.final_instructions,
+        voice_guide=voice_text, cl_instructions=req.cl_instructions,
     )
-    ctx.checkpoint("Writing the letter")
     letter = resp.get("cover_letter_text") or ""
     if not letter.strip():
         raise HTTPException(502, "LLM returned an empty cover letter")
+
+    # Strip-list repair runs on the marker version: real values never leave.
+    flat, checks = _strip_list_check(
+        ctx, values={"letter": letter}, voice_text=voice_text,
+        model=model, label=f"CL {session_id}",
+    )
+    letter = flat["letter"]
+    ctx.checkpoint("Writing the letter")
 
     # Local substitution of neutral markers with the real sensitive values.
     for key, ph in sensitive_phs.items():
@@ -562,7 +734,6 @@ def _generate_freeform_mode(
         ChangeLogEntry(
             stage="initial",
             label="Cover letter — generated from scratch (.txt)",
-            text=resp.get("changes_made", ""),
             summary=resp.get("changes_summary", ""),
         )
     ]
@@ -579,6 +750,9 @@ def _generate_freeform_mode(
         "based_on_output_id": req.output_id,
         "mod_fields": {},
         "model": model,
+        "retry_model": retry_model,
+        "voice_guide": voice_source,
+        "checks": checks,
         "faux": faux,
         "pages": None,
         "retry_count": 0,
@@ -598,11 +772,14 @@ def _generate_freeform_mode(
         download_url=f"/api/output/{session_id}/{output_id}/download",
         page_info=None,
         retry_count=0,
-        changes_made=resp.get("changes_made") or None,
         changes_summary=resp.get("changes_summary") or None,
         changes_log=changes_log,
         stage_diffs=[],
         table_actions=[],
         based_on_output_id=req.output_id,
         stale=False,
+        model=model,
+        retry_model=retry_model,
+        voice_guide=voice_source,
+        checks=checks,
     )

@@ -18,8 +18,17 @@ class LLM_I(TypedDict):
     acc:str
 
 class LLM_O(TypedDict):
+    """First tailoring call's reply (schema: LLM_CALL.build_response_schema)."""
     placeholders: dict[str, str]
-    changes_made: str
+    key_words_identified: list[str]
+    changes_summary: str
+
+
+class RETRY_O(TypedDict):
+    """Page-fit retry reply after LLM_CALL merges the edits (schema:
+    LLM_CALL.build_retry_schema). ``placeholders`` is the full merged map."""
+    placeholders: dict[str, str]
+    edits: list[dict]
     changes_summary: str
 
 def get_mod_deg_str()->str:

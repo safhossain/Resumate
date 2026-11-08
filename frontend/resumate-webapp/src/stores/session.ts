@@ -13,6 +13,7 @@ import {
   addPlaceholder as apiAddPh,
   removePlaceholder as apiRemovePh,
   updatePlaceholderType as apiUpdatePhType,
+  updatePlaceholderValue as apiUpdatePlaceholderValue,
   renamePlaceholder as apiRenamePh,
   reorderPlaceholders as apiReorderPh,
   resizePlaceholder as apiResizePh,
@@ -26,6 +27,10 @@ import {
   waitForApi,
 } from '../api/client'
 import { showFlash } from '../utils/flash'
+
+/** Delay after the last keystroke before a sensitive value is saved. */
+// Sensitive-value edits save after a short pause (kept shorter than the text boxes).
+const VALUE_SAVE_DEBOUNCE_MS = 600
 
 // KNOB-MIRROR placeholder.key_rules: frontend copy used while typing a key
 export function sanitizeKey(raw: string): string {
@@ -259,8 +264,10 @@ export const useSessionStore = defineStore('session', () => {
 
   async function removePlaceholder(key: string) {
     if (!sessionId.value) return
+    const sid = sessionId.value
     const doc = activeDoc.value
-    await apiRemovePh(sessionId.value, key, doc)
+    await withSavedPlaceholderValues(sid, () => apiRemovePh(sid, key, doc))
+    if (sessionId.value !== sid || activeDoc.value !== doc) return
     const copy = { ...activePlaceholders.value }
     delete copy[key]
     if (doc === 'cover_letter') _setClPlaceholders(copy)
@@ -269,8 +276,10 @@ export const useSessionStore = defineStore('session', () => {
 
   async function renamePlaceholder(oldKey: string, newKey: string) {
     if (!sessionId.value || !activePlaceholders.value[oldKey]) return
+    const sid = sessionId.value
     const doc = activeDoc.value
-    const updated = await apiRenamePh(sessionId.value, oldKey, newKey, doc)
+    const updated = await withSavedPlaceholderValues(sid, () => apiRenamePh(sid, oldKey, newKey, doc))
+    if (sessionId.value !== sid || activeDoc.value !== doc) return updated
     // Rebuild preserving order so the renamed row keeps its position
     // instead of jumping to the bottom.
     const current = activePlaceholders.value
@@ -287,12 +296,14 @@ export const useSessionStore = defineStore('session', () => {
 
   async function togglePlaceholderType(key: string) {
     if (!sessionId.value || !activePlaceholders.value[key]) return
+    const sid = sessionId.value
     const doc = activeDoc.value
     const current = activePlaceholders.value[key].type
     const newType = current === 'tailor' ? 'sensitive' : 'tailor'
-    const updated = await apiUpdatePhType(
-      sessionId.value, key, newType as 'tailor' | 'sensitive', doc,
+    const updated = await withSavedPlaceholderValues(sid, () =>
+      apiUpdatePhType(sid, key, newType as 'tailor' | 'sensitive', doc),
     )
+    if (sessionId.value !== sid || activeDoc.value !== doc) return updated
     if (doc === 'cover_letter') {
       _setClPlaceholders({ ...activePlaceholders.value, [key]: updated })
     } else {
@@ -301,14 +312,107 @@ export const useSessionStore = defineStore('session', () => {
     return updated
   }
 
+  type ValueEdit = { sessionId: string; doc: DocKind; key: string; value: string; revision: number }
+  /** Keep unsaved edits until the server acknowledges them, including while
+   * their request is in flight. Each edit retains its original session. */
+  const _pendingValues = new Map<string, ValueEdit>()
+  const _valueSaveTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  const _savedValueRevisions = new Map<string, number>()
+  const _valueSaveQueues = new Map<string, Promise<unknown>>()
+  let _valueRevision = 0
+
+  const valueEditKey = (edit: ValueEdit) => `${edit.sessionId}:${edit.doc}:${edit.key}`
+
+  /** Serialize saves and run starts per session. A start is queued together
+   * with its captured edits, so later edits cannot overtake its snapshot. */
+  function queueValueWork<T>(sid: string, work: () => Promise<T>): Promise<T> {
+    const previous = _valueSaveQueues.get(sid)
+    const result = previous ? previous.catch(() => {}).then(work) : work()
+    _valueSaveQueues.set(sid, result)
+    void result.finally(() => {
+      if (_valueSaveQueues.get(sid) === result) _valueSaveQueues.delete(sid)
+    }).catch(() => {})
+    return result
+  }
+
+  function captureValueEdits(sid: string): ValueEdit[] {
+    const edits = [..._pendingValues.values()].filter((edit) => edit.sessionId === sid)
+    for (const edit of edits) {
+      const key = valueEditKey(edit)
+      const timer = _valueSaveTimers.get(key)
+      if (timer) clearTimeout(timer)
+      _valueSaveTimers.delete(key)
+    }
+    return edits
+  }
+
+  async function saveValueEdits(edits: ValueEdit[]) {
+    for (const edit of edits) {
+      const key = valueEditKey(edit)
+      if ((_savedValueRevisions.get(key) ?? 0) >= edit.revision) continue
+      try {
+        await apiUpdatePlaceholderValue(edit.sessionId, edit.key, edit.value, edit.doc)
+        _savedValueRevisions.set(key, edit.revision)
+        if (_pendingValues.get(key)?.revision === edit.revision) _pendingValues.delete(key)
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err)
+        showFlash(`Could not save the value of ${edit.key}: ${msg}`, 'error')
+        throw err // a run must not start with stale sensitive values
+      }
+    }
+  }
+
+  /** Flush pending AND in-flight saves before navigation or placeholder edits. */
+  function flushPlaceholderValues(sid = sessionId.value): Promise<void> {
+    if (!sid) return Promise.resolve()
+    const edits = captureValueEdits(sid)
+    return queueValueWork(sid, () => saveValueEdits(edits))
+  }
+
+  /** Save exactly the values visible at the click, then start the server's
+   * snapshot. Edits typed while awaiting saves remain queued for the next run. */
+  function withSavedPlaceholderValues<T>(sid: string, start: () => Promise<T>): Promise<T> {
+    const edits = captureValueEdits(sid)
+    return queueValueWork(sid, async () => {
+      await saveValueEdits(edits)
+      return start()
+    })
+  }
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pagehide', () => {
+      // Value PATCHes use keepalive. Like the other autosaved fields, unload
+      // is best effort; normal navigation awaits the full queue above.
+      for (const sid of new Set([..._pendingValues.values()].map((edit) => edit.sessionId))) {
+        void flushPlaceholderValues(sid).catch(() => {})
+      }
+    })
+  }
+
+  /** Edit a sensitive placeholder's real value: updates the UI at once and
+   * saves to the session shortly after typing stops (it used to stay in the
+   * browser only, so renders kept the captured text). */
   function updatePlaceholderValue(key: string, value: string) {
     if (!activePlaceholders.value[key]) return
+    const doc = activeDoc.value
     const map = {
       ...activePlaceholders.value,
       [key]: { ...activePlaceholders.value[key], value },
     }
-    if (activeDoc.value === 'cover_letter') _setClPlaceholders(map)
+    if (doc === 'cover_letter') _setClPlaceholders(map)
     else placeholders.value = map
+
+    const sid = sessionId.value
+    if (!sid) return
+    const edit = { sessionId: sid, doc, key, value, revision: ++_valueRevision }
+    const timerKey = valueEditKey(edit)
+    _pendingValues.set(timerKey, edit)
+    const pending = _valueSaveTimers.get(timerKey)
+    if (pending) clearTimeout(pending)
+    _valueSaveTimers.set(timerKey, setTimeout(() => {
+      _valueSaveTimers.delete(timerKey)
+      void queueValueWork(sid, () => saveValueEdits([edit])).catch(() => {})
+    }, VALUE_SAVE_DEBOUNCE_MS))
   }
 
   /**
@@ -317,8 +421,10 @@ export const useSessionStore = defineStore('session', () => {
    */
   async function resizePlaceholder(key: string, start: number, end: number) {
     if (!sessionId.value || !activePlaceholders.value[key]) return
+    const sid = sessionId.value
     const doc = activeDoc.value
-    const updated = await apiResizePh(sessionId.value, key, start, end, doc)
+    const updated = await withSavedPlaceholderValues(sid, () => apiResizePh(sid, key, start, end, doc))
+    if (sessionId.value !== sid || activeDoc.value !== doc) return updated
     if (doc === 'cover_letter') {
       _setClPlaceholders({ ...activePlaceholders.value, [key]: updated })
     } else {
@@ -390,7 +496,8 @@ export const useSessionStore = defineStore('session', () => {
       }
       // lazy import avoids the session ⇄ pipeline circular dependency
       const { usePipelineStore } = await import('./pipeline')
-      await Promise.all([usePipelineStore().loadModels(), loadSessions()])
+      const pipeline = usePipelineStore()
+      await Promise.all([pipeline.loadModels(), loadSessions(), pipeline.loadVoiceGuide()])
     } finally {
       isLoadingSessions.value = false
     }
@@ -417,6 +524,8 @@ export const useSessionStore = defineStore('session', () => {
     const pipeline = usePipelineStore()
     pipeline.replaceAcc(data.acc ?? '')
     pipeline.replaceAdditionalInstructions(data.additional_instructions ?? '')
+    pipeline.replaceClInstructions(data.cl_instructions ?? '')
+    pipeline.applyModelPrefs(data.model_prefs ?? {})
     // A run started earlier (before a reload or session switch) may still be
     // going: follow it again so its Cancel button and result come back.
     void pipeline.reattachRun(data.session_id)
@@ -490,6 +599,8 @@ export const useSessionStore = defineStore('session', () => {
     renamePlaceholder,
     togglePlaceholderType,
     updatePlaceholderValue,
+    flushPlaceholderValues,
+    withSavedPlaceholderValues,
     reorderPlaceholders,
     resizePlaceholder,
     scrollRequest,

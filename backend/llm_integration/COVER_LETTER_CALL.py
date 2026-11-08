@@ -2,30 +2,76 @@
 
 Two modes:
 
-- TEMPLATE mode — the user uploaded a cover letter and (optionally) marked
-  placeholders. The LLM returns new values for those placeholders and — for
-  docx uploads with tables — a list of table actions (add/delete rows, edit
-  cells) following the protocol validated in ``prototyping/table_actions``
-  and ported to ``backend/api/table_actions.py``.
+- TEMPLATE mode: the user uploaded a cover letter and marked placeholders.
+  The LLM writes the placeholder values. Docx tables whose data rows are all
+  placeholders ("requirement tables") are written as a free-length list of
+  rows (``tables``): the router fills the existing rows and adds or deletes
+  rows to match. Other docx tables keep the older table-action protocol
+  (add/delete rows, edit cells) from ``backend/api/table_actions.py``.
+- FREEFORM mode: no upload; the LLM writes a complete plain-text letter.
+  Personal details are written as neutral markers (e.g. ``[NAME]``) and
+  substituted locally after generation.
 
-- FREEFORM mode — no upload; the LLM writes a complete cover letter as plain
-  text. Personal details it must never see are written as neutral markers
-  (e.g. ``[NAME]``) and substituted locally after generation.
+Voice: the system prompt carries a VOICE GUIDE loaded at call time from
+``backend/resources/cover_letter_voice.md`` (gitignored, personal) or, when
+that file is missing, the generic ``cover_letter_voice_default.md`` next to
+this module. The router redacts sensitive values from it before sending.
 
-Shared with resume tailoring: model selection, faux semantics, typography
-rules. NOT shared: mod_deg (ignored for cover letters — the letter is
-rewritten to fit the posting, there is no "degree" knob).
-
-Page constraints (docx/tex uploads only): ``CL_CALL_RETRY`` asks for a
-shorter letter; the router drives up to 2 automatic retries (3 LLM calls
-total, mirroring the resume pipeline). txt has no pages, so no retries.
+Separation of duties, as for resumes: the first call writes the letter at a
+higher effort; ``CL_RETRY`` only fits it to the page from layout measurements
+and returns edits; ``CL_REPAIR`` rewrites values that broke the voice guide's
+strip list. mod_deg does not apply to cover letters; the resume's Additional
+Instructions do not either (the letter has its own instructions box).
 """
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from .AI_API.api_scripts.api_gateway import ask_json
-from .LLM_CALL import _resolve_model, append_user_instructions, payload_json
+from .LLM_CALL import (
+    EFFORT,
+    _format_lengths,
+    _format_mbp_analysis,
+    _resolve_model,
+    append_additional_instructions,
+    merge_edits,
+    payload_json,
+)
+from .output_checks import fix_text, fix_typography
 from backend.loading_spinner import with_loading
+
+# KNOB cover_letter.voice_guide: personal voice guide path (gitignored) and the committed generic fallback
+VOICE_GUIDE_PATH = Path(__file__).resolve().parents[1] / "resources" / "cover_letter_voice.md"
+DEFAULT_VOICE_GUIDE_PATH = Path(__file__).resolve().parent / "cover_letter_voice_default.md"
+
+CL_INSTRUCTIONS_TITLE = "COVER LETTER INSTRUCTIONS"
+
+
+def cell_key(table_id: str, row: int, col: int) -> str:
+    """Flat key for one requirement-table cell (1-based row/col), as the
+    page-fit and repair prompts show it."""
+    return f"{table_id} row {row} col {col}"
+
+
+def load_voice_guide() -> tuple[str, str]:
+    """Return ``(text, source)``; source is ``"custom"`` or ``"default"``.
+
+    Read on every call, so editing the file needs no restart.
+    """
+    try:
+        text = VOICE_GUIDE_PATH.read_text(encoding="utf-8").strip()
+        if text:
+            return text, "custom"
+    except OSError:
+        pass
+    return DEFAULT_VOICE_GUIDE_PATH.read_text(encoding="utf-8").strip(), "default"
+
+
+def voice_guide_status() -> dict:
+    """What the UI shows: whether a personal guide is in use, and where it goes."""
+    _, source = load_voice_guide()
+    return {"custom": source == "custom", "path": "backend/resources/cover_letter_voice.md"}
 
 
 # ---------------------------------------------------------------------------
@@ -41,8 +87,30 @@ def _placeholders_schema(placeholders: dict) -> dict:
     }
 
 
+def _rows_schema(cols: int) -> dict:
+    names = [f"col_{i + 1}" for i in range(cols)]
+    return {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {n: {"type": "string"} for n in names},
+            "required": names,
+            "additionalProperties": False,
+        },
+    }
+
+
+def _tables_schema(list_tables: list[dict]) -> dict:
+    return {
+        "type": "object",
+        "properties": {lt["id"]: _rows_schema(lt["cols"]) for lt in list_tables},
+        "required": [lt["id"] for lt in list_tables],
+        "additionalProperties": False,
+    }
+
+
 # One flat action object; sentinel values for unused fields (strict-mode
-# compatible across all providers — no anyOf/oneOf). Kept in lockstep with
+# compatible across all providers, no anyOf/oneOf). Kept in lockstep with
 # backend/api/table_actions.py.
 _ACTION_ITEM_SCHEMA: dict = {
     "type": "object",
@@ -63,23 +131,25 @@ _ACTION_ITEM_SCHEMA: dict = {
 }
 
 
-def build_template_schema(placeholders: dict, with_actions: bool) -> dict:
-    """Combined strict schema: placeholder values (+ table actions) + summary.
+def build_template_schema(
+    placeholders: dict, with_actions: bool, list_tables: list[dict] | None = None,
+) -> dict:
+    """Strict schema: placeholder values (+ requirement-table rows) (+ actions) + summary.
 
-    The ``placeholders`` property is only present when the user marked at
-    least one tailor placeholder (an empty strict object upsets some
-    providers); ``actions`` only when the upload actually has tables.
+    Each property is present only when it applies (an empty strict object
+    upsets some providers).
     """
     props: dict = {}
     required: list[str] = []
     if placeholders:
         props["placeholders"] = _placeholders_schema(placeholders)
         required.append("placeholders")
+    if list_tables:
+        props["tables"] = _tables_schema(list_tables)
+        required.append("tables")
     if with_actions:
         props["actions"] = {"type": "array", "items": _ACTION_ITEM_SCHEMA}
         required.append("actions")
-    props["changes_made"] = {"type": "string"}
-    required.append("changes_made")
     props["changes_summary"] = {"type": "string"}
     required.append("changes_summary")
     return {
@@ -94,157 +164,184 @@ FREEFORM_SCHEMA: dict = {
     "type": "object",
     "properties": {
         "cover_letter_text": {"type": "string"},
-        "changes_made": {"type": "string"},
         "changes_summary": {"type": "string"},
     },
-    "required": ["cover_letter_text", "changes_made", "changes_summary"],
+    "required": ["cover_letter_text", "changes_summary"],
     "additionalProperties": False,
 }
+
+
+def _edits_schema(keys: list[str]) -> dict:
+    key_schema: dict = {"type": "string"}
+    if keys:
+        key_schema["enum"] = list(keys)
+    return {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {"key": key_schema, "value": {"type": "string"}},
+            "required": ["key", "value"],
+            "additionalProperties": False,
+        },
+    }
+
+
+def build_retry_schema(editable_keys: list[str], list_tables: list[dict] | None) -> dict:
+    props: dict = {"edits": _edits_schema(editable_keys)}
+    required = ["edits"]
+    if list_tables:
+        props["tables"] = _tables_schema(list_tables)
+        required.append("tables")
+    props["changes_summary"] = {"type": "string"}
+    required.append("changes_summary")
+    return {"type": "object", "properties": props, "required": required, "additionalProperties": False}
 
 
 # ---------------------------------------------------------------------------
 # Prompt sections
 # ---------------------------------------------------------------------------
 
-# KNOB prompt.cover_letter: cover-letter prompts: shared rules here; template, freeform (letter length) and retry sections below
-_SHARED_RULES = """
-------------------------------------------------------------
-SHARED RULES
-------------------------------------------------------------
-    TRUTHFULNESS / FAUX MODE (faux)
-    - faux=false: only draw on facts present in the tailored resume, the cover letter, or the
-      Additional Candidate Context (ACC). Rephrase and reframe aggressively, but invent nothing.
-    - faux=true: you may introduce skills or experience that are plausible given the candidate's
-      profile and directly relevant to the job posting. Keep inventions modest and credible.
+# KNOB prompt.cover_letter: cover-letter prompts: core rules, template / freeform / requirement-table sections, page target
+_CORE = """
+You write the candidate's cover letter for one job posting. The letter must sound like the
+candidate wrote it: follow the VOICE GUIDE at the end of these instructions closely. It was
+distilled from letters the candidate rewrote by hand, so where it disagrees with your habits about
+how a cover letter "should" sound, the guide wins.
 
-    TYPOGRAPHY
-    - Do not use em dashes (U+2014), en dashes (U+2013), figure dashes, horizontal bars, or any
-      other long Unicode hyphen/dash characters. Use an ASCII hyphen-minus (-), commas,
-      semicolons, or parentheses instead.
-    - No emojis, emoticons, or kaomoji.
+SOURCES (in the JSON input)
+    tailored_resume  The candidate's resume, already tailored to this posting. Personal details are
+                     masked as [MARKERS]; never copy a marker into the letter unless told to.
+    acc              Additional Candidate Context: the candidate's own notes, with far more detail
+                     than the resume. The best letter material is usually here: the story behind a
+                     project, how long they have used something, what they built themselves, where
+                     they are still thin.
+    job_posting      The posting (pay, benefits and legal boilerplate already removed). Notice its
+                     tone: a casual startup posting allows a more casual letter than a bank's.
+    target           Company and role.
+    keywords         The posting's main screening terms, found while tailoring the resume. Context
+                     only: a letter does not need to hit them and must not read like a keyword list.
+    faux             See TRUTH.
 
-    VOICE
-    - Confident, specific, professional. No cliches ("I am writing to express..."), no filler.
-    - Mirror the job posting's key requirements with concrete evidence from the resume/ACC.
+HOW TO WORK
+    1. Decide what this employer most needs, and pick the two or three things about the candidate
+       that answer it best. Prefer evidence the resume does not already spell out.
+    2. Do not restate the resume. A letter adds what a resume cannot say: why this role, how the
+       candidate works, honest sizing of their experience, a gap and how they would close it.
+    3. Every letter is written for its posting. Do not fall back on a stock opener, a stock
+       paragraph or the same two projects every time.
+
+TRUTH
+    faux=false  Every fact comes from the tailored resume, the ACC or the cover letter itself.
+    faux=true   Modest, plausible additions are allowed, but never invented metrics, headcounts
+                or awards.
+
+TYPOGRAPHY
+    No em dashes, en dashes or other long dashes (use a spaced hyphen " - ", a comma or
+    parentheses). No emojis. No markdown.
 """
 
-_TEMPLATE_SYSTEM = """
-GOAL
-    You are a cover-letter tailoring engine. The user uploaded a cover letter and marked a set of
-    Jinja2-style placeholder fields. Rewrite the placeholder values so the letter targets the job
-    posting, using the candidate's TAILORED RESUME and ACC as the source of truth.
+_TEMPLATE_SECTION = """
+TEMPLATE MODE
+    The candidate uploaded their own cover letter and marked some spans as placeholders. You write
+    the placeholder values; all other text in the letter stays exactly as it is.
+    cover_letter   The full letter with each placeholder as a token, {{ key }} (or ((( key ))) in
+                   LaTeX). A token that is not one of your keys is a personal detail (name, phone,
+                   email, date) filled in later: never write those yourself, and never write
+                   {{ }} syntax in a value.
+    placeholders   {key: current text}. The current text may be a stub or an old letter's text;
+                   either way, write fresh content for this posting. Keep each value in its role:
+                   a greeting stays a greeting, a body paragraph a paragraph, an address line an
+                   address line (fill it from the posting).
 
-INPUT (JSON object)
-    - cover_letter: the full cover-letter text. Placeholder tokens look like {{ key }}.
-    - placeholders: {key: current_text} — the fields you must rewrite. May be empty.
-    - table_state: JSON state of every table in the document (docx only; may be absent).
-    - tailored_resume: the candidate's resume AFTER tailoring to this posting. Personal details
-      are masked as [MARKERS]; ignore the markers, never copy them into your output.
-    - job_posting, acc, faux: as described below.
+OUTPUT (strict JSON)
+    placeholders     Every key with its value (present when the letter has placeholders).
+    tables           Present when the letter has requirement tables. See REQUIREMENT TABLES.
+    actions          Present when the letter has other tables. See TABLE ACTION PROTOCOL.
+    changes_summary  2 to 3 sentences of plain prose: the angle of this letter, which requirements
+                     it answers, and with what evidence.
+"""
 
-OUTPUT (JSON object, strict schema)
-    - "placeholders": every input placeholder key with its rewritten value (only when the input
-      had placeholders).
-    - "actions": table actions (only when table_state was provided; may be an empty array).
-    - "changes_made": a numbered list summarizing what changed and why. Include one entry per
-      changed placeholder and one per table action. Write NONE for untouched placeholders.
-    - "changes_summary": at most 2-3 sentences of plain prose (no list, no key names) giving
-      the higher-level picture: what the letter now emphasises, which posting requirements it
-      answers, and what was cut. It complements changes_made, it does not repeat it.
-
-PLACEHOLDER RULES
-    - Return exactly the same keys as the input "placeholders" object — no more, no less.
-    - Do not modify or copy any {{ token }} that is NOT one of your keys (sensitive-field tokens
-      are resolved later in the pipeline). Never emit {{ }} syntax inside your values.
-    - Keep each value consistent with its role in the letter (a greeting stays a greeting, a
-      body paragraph stays a body paragraph).
+_LIST_TABLES_SECTION = """
+REQUIREMENT TABLES
+    The input "tables" describes table(s) whose data rows you write as a list: in the output,
+    tables.<id> is an array of rows, each row an object with one string per column (col_1,
+    col_2, ...) in the header's column order. The header stays as it is.
+    - The number of rows is yours. Write one row per requirement worth answering, usually 3 to 5;
+      fewer for a short posting, more only when the posting truly has more must-haves. The
+      current rows are only a format hint (often stubs), not a count to keep.
+    - Put the strongest rows first. If the letter runs long, rows are the first thing cut.
+    - An empty array removes the whole table. Do that only when a table makes no sense for this
+      posting, and then do not introduce a table in the text.
 """
 
 _ACTIONS_PROTOCOL = """
-------------------------------------------------------------
-TABLE ACTION PROTOCOL (docx tables)
-------------------------------------------------------------
-    You may restructure the document's tables with a list of actions. Typical use: a
-    requirement-vs-qualification table should gain rows for posting requirements you can match
-    and lose rows that are irrelevant to this posting.
-
-    Semantics — actions are applied SEQUENTIALLY: each action sees the table as modified by the
-    previous ones. Row and column indices are 0-based.
-
-    - add_row: insert a new row so it lands at row_index (0..rows; rows = append at end).
-      cell_texts must contain exactly one string per column. Formatting is cloned from the row
-      at that position (header styling from row 0 is never cloned).
-      Unused fields: col_index=-1, new_text="", row_text_hint="".
-    - delete_row: remove the row at row_index. SAFETY ECHO REQUIRED: set row_text_hint to the
-      row's CURRENT text — all cell texts joined by " | " — exactly as it exists when this
-      action runs (account for your own earlier actions). Mismatched hints are rejected.
-      Unused fields: col_index=-1, cell_texts=[], new_text="".
-    - edit_cell: replace the text of cell (row_index, col_index) with new_text, keeping the
-      cell's formatting. Unused fields: cell_texts=[], row_text_hint="".
-
-    RESTRICTIONS
-    - Never target a row or cell whose text contains a {{ token }} — that content is managed by
-      its placeholder; such actions are rejected. Never write {{ }} syntax in cell_texts/new_text.
-    - Do not delete header rows. Keep tables coherent (no zero-row tables).
-    - Prefer a small number of high-value actions. An empty actions array is fine.
+TABLE ACTION PROTOCOL (other docx tables, listed in table_state)
+    You may restructure these tables with a list of actions, applied in order (each action sees
+    the table as modified by the previous ones; indices are 0-based).
+    - add_row: insert a row so it lands at row_index (0..rows; rows = append). cell_texts holds
+      exactly one string per column. Unused: col_index=-1, new_text="", row_text_hint="".
+    - delete_row: remove the row at row_index. row_text_hint MUST be the row's current text
+      (cell texts joined by " | ") at that point, or the action is rejected. Unused:
+      col_index=-1, cell_texts=[], new_text="".
+    - edit_cell: replace cell (row_index, col_index) with new_text. Unused: cell_texts=[],
+      row_text_hint="".
+    Never target a cell holding a {{ token }} and never write {{ }} syntax. Never delete header
+    rows or leave a table empty. Never target a requirement table (those are in "tables").
+    Prefer a few high-value actions; an empty array is fine.
 """
 
-_FREEFORM_SYSTEM = """
-GOAL
-    You are a cover-letter writing engine. The candidate did NOT upload a cover letter. Write a
-    complete, ready-to-send cover letter from scratch, targeted at the job posting, using the
-    candidate's TAILORED RESUME and ACC as the source of truth.
+_FREEFORM_SECTION = """
+FREEFORM MODE
+    The candidate did not upload a cover letter. Write the complete letter as plain text: a
+    greeting, a few short paragraphs, a closing and a signature. Usually 200 to 350 words.
+    - Where a personal detail belongs (signature, contact line), write the matching marker from
+      "markers" verbatim, e.g. [CANDIDATE_NAME]; the pipeline fills it in locally. Never invent a
+      name, address, phone number or email.
+    - Address the company and role from the posting when known, otherwise "Dear Hiring Manager".
+    - Plain text has no tables. If a requirements list suits the posting, write short lines such
+      as: "Requirement" - answer.
 
-INPUT (JSON object)
-    - tailored_resume: the candidate's resume AFTER tailoring to this posting. Personal details
-      are masked as [MARKERS] (e.g. [NAME]); treat them as the real values without knowing them.
-    - job_posting, acc, faux: as described below.
-    - markers: the list of neutral markers available to you.
-
-OUTPUT (JSON object, strict schema)
-    - "cover_letter_text": the complete letter as plain text (no markdown, no HTML).
-    - "changes_made": 2-4 numbered lines summarizing how the letter targets this posting.
-    - "changes_summary": at most 2-3 sentences of plain prose (no list) describing the overall
-      angle of the letter: the main strengths it leads with and which posting requirements it
-      answers. It complements changes_made, it does not repeat it.
-
-LETTER RULES
-    - Structure: greeting, 2-4 body paragraphs, closing + signature line.
-    - Length: roughly 250-400 words. Concise beats long.
-    - PERSONAL DETAILS: you do not know the candidate's name or contact details. Wherever one
-      belongs, write the corresponding marker from the provided markers list VERBATIM (e.g.
-      [NAME] in the signature). The pipeline substitutes real values locally afterwards.
-      Do not invent names, addresses, phone numbers, or emails.
-    - Address the company/role from the job posting when identifiable; otherwise stay generic
-      ("Dear Hiring Manager").
+OUTPUT (strict JSON)
+    cover_letter_text  The complete letter as plain text.
+    changes_summary    2 to 3 sentences of plain prose: the angle of this letter, which
+                       requirements it answers, and with what evidence.
 """
 
 _PAGE_TARGET_SECTION = """
-------------------------------------------------------------
 PAGE TARGET
-------------------------------------------------------------
-    The rendered cover letter must fit within {pages} page(s). Be concise; avoid padding and
-    redundancy. Shorter paragraphs and tighter sentences are preferred.
+    The rendered letter must fit on @@PAGES@@ page(s). A later pass trims it if needed, but the
+    voice guide prefers short letters anyway: write to fit.
 """
 
-_RETRY_SECTION = """
-------------------------------------------------------------
-PAGE CONSTRAINT RETRY (attempt {attempt} of {max_attempts})
-------------------------------------------------------------
-    The rendered cover letter came out at {actual_pages} page(s) — last page approximately
-    {fill_pct_display}% filled — but the target is {target_pages} page(s).
 
-    The placeholder values below are YOUR OWN previous output. Shorten aggressively:
-    - Cut the least essential sentences entirely; merge overlapping points.
-    - Tighten every remaining sentence (shorter synonyms, drop qualifiers).
-    - If tables are in play, prefer deleting less-relevant rows over adding any.
-    - Do not drop the greeting, closing, or signature.
-"""
+def _voice_block(voice_guide: str) -> str:
+    return (
+        "\n============================================================\n"
+        "VOICE GUIDE (follow closely)\n"
+        "============================================================\n"
+        + voice_guide.strip()
+        + "\n"
+    )
 
 
 # ---------------------------------------------------------------------------
 # Public call interface
 # ---------------------------------------------------------------------------
+
+def _rows_from_resp(raw_tables: dict, list_tables: list[dict]) -> dict[str, list[list[str]]]:
+    """``{id: [{col_1..}]}`` -> ``{id: [[cell, ...]]}``, typography-fixed, blank rows dropped."""
+    out: dict[str, list[list[str]]] = {}
+    for lt in list_tables:
+        rows = []
+        for r in (raw_tables or {}).get(lt["id"]) or []:
+            if not isinstance(r, dict):
+                continue
+            cells = [fix_text(str(r.get(f"col_{i + 1}", "") or "")) for i in range(lt["cols"])]
+            if any(c.strip() for c in cells):
+                rows.append(cells)
+        out[lt["id"]] = rows
+    return out
+
 
 @with_loading("Generating cover letter")
 def CL_CALL_TEMPLATE(
@@ -252,79 +349,219 @@ def CL_CALL_TEMPLATE(
     model: str | None = None,
     page_hint: int | None = None,
     table_state: list[dict] | None = None,
-    retry_info: dict | None = None,
-    additional_instructions: str | None = None,
-    final_instructions: str | None = None,
+    list_tables: list[dict] | None = None,
+    voice_guide: str = "",
+    cl_instructions: str | None = None,
 ) -> dict:
-    """Template-mode call (uploaded cover letter).
+    """Template-mode first call.
 
     *payload* keys: cover_letter, placeholders, tailored_resume, job_posting,
-    acc, faux (+ table_state added here when provided).
-    *retry_info* (page retries): {attempt, max_attempts, actual_pages,
-    target_pages, last_page_fill_pct}.
+    target, acc, keywords, faux (+ table_state / tables added here).
+    *list_tables*: ``[{id, table_index, cols, header, current_rows}]``.
 
-    Returns {placeholders?, actions?, changes_made, changes_summary} — missing
-    keys are normalized to {} / [] / "".
+    Returns ``{placeholders, tables, actions, changes_summary}`` with missing
+    keys normalized; ``tables`` is ``{id: [[cell, ...], ...]}``.
     """
     selected = _resolve_model(model)
+    list_tables = list_tables or []
     with_actions = bool(table_state)
-    schema = build_template_schema(payload.get("placeholders") or {}, with_actions)
+    schema = build_template_schema(payload.get("placeholders") or {}, with_actions, list_tables)
 
-    system = _TEMPLATE_SYSTEM + _SHARED_RULES
+    system = _CORE + _TEMPLATE_SECTION
+    if list_tables:
+        system += _LIST_TABLES_SECTION
     if with_actions:
         system += _ACTIONS_PROTOCOL
     if page_hint is not None:
-        system += _PAGE_TARGET_SECTION.format(pages=page_hint)
-    if retry_info is not None:
-        system += _RETRY_SECTION.format(
-            attempt=retry_info["attempt"],
-            max_attempts=retry_info["max_attempts"],
-            actual_pages=retry_info["actual_pages"],
-            target_pages=retry_info["target_pages"],
-            fill_pct_display=round(retry_info["last_page_fill_pct"] * 100),
-        )
+        system += _PAGE_TARGET_SECTION.replace("@@PAGES@@", str(page_hint))
+    system += _voice_block(voice_guide)
 
     body = dict(payload)
     if with_actions:
         body["table_state"] = table_state
+    if list_tables:
+        body["tables"] = {
+            lt["id"]: {"header": lt["header"], "columns": lt["cols"], "current_rows": lt["current_rows"]}
+            for lt in list_tables
+        }
 
     resp = ask_json(
         selected,
-        append_user_instructions(payload_json(body), additional_instructions, final_instructions),
+        append_additional_instructions(payload_json(body), cl_instructions, CL_INSTRUCTIONS_TITLE),
         schema,
         system=system,
+        effort=EFFORT["cover_letter"],
     )
-    resp.setdefault("placeholders", {})
-    resp.setdefault("actions", [])
-    resp.setdefault("changes_made", "")
-    resp.setdefault("changes_summary", "")
-    return resp
+    originals = payload.get("placeholders") or {}
+    placeholders, _ = fix_typography(resp.get("placeholders") or {}, originals)
+    return {
+        "placeholders": placeholders,
+        "tables": _rows_from_resp(resp.get("tables") or {}, list_tables),
+        "actions": resp.get("actions") or [],
+        "changes_summary": resp.get("changes_summary", ""),
+    }
 
 
-@with_loading("Generating cover letter")
+@with_loading("Generating cover letter (freeform)")
 def CL_CALL_FREEFORM(
     payload: dict,
     markers: list[str],
     model: str | None = None,
-    additional_instructions: str | None = None,
-    final_instructions: str | None = None,
+    voice_guide: str = "",
+    cl_instructions: str | None = None,
 ) -> dict:
-    """Freeform-mode call (no uploaded cover letter) → plain-text letter.
-
-    *markers* are the neutral placeholders (e.g. ``["[NAME]", "[EMAIL]"]``)
-    the LLM may use for personal details; the caller substitutes them locally.
-    """
+    """Freeform-mode call. *payload* keys: tailored_resume, job_posting, target,
+    acc, keywords, faux. Returns ``{cover_letter_text, changes_summary}``."""
     selected = _resolve_model(model)
-    body = dict(payload)
-    body["markers"] = markers
-    system = _FREEFORM_SYSTEM + _SHARED_RULES
+    body = {**payload, "markers": markers}
     resp = ask_json(
         selected,
-        append_user_instructions(payload_json(body), additional_instructions, final_instructions),
+        append_additional_instructions(payload_json(body), cl_instructions, CL_INSTRUCTIONS_TITLE),
         FREEFORM_SCHEMA,
-        system=system,
+        system=_CORE + _FREEFORM_SECTION + _voice_block(voice_guide),
+        effort=EFFORT["cover_letter"],
     )
-    resp.setdefault("cover_letter_text", "")
-    resp.setdefault("changes_made", "")
+    resp["cover_letter_text"] = fix_text(resp.get("cover_letter_text") or "")
     resp.setdefault("changes_summary", "")
     return resp
+
+
+# KNOB prompt.cover_letter.retry: cover-letter page-fit edit prompt
+CL_RETRY_SYSTEM = """
+You are the page-fit editor for a cover letter that has already been written. The content and the
+voice are decided. Make the rendered letter fit its page target by cutting as little as possible,
+guided by measurements of the rendered output. Never add content and never change the voice.
+
+INPUT (one JSON object, then the RENDERED LAYOUT ANALYSIS as text)
+    target        Company and role.
+    cover_letter  The letter with each placeholder as a token. Tokens that are not in
+                  "placeholders" are personal details: ignore them.
+    placeholders  {key: current value} you may edit.
+    tables        {id: {header, rows}}: the requirement tables' current rows, if any.
+    page_status   Pages now, the target, and which attempt this is.
+
+HOW TO CUT (cheapest first)
+    1. Drop the weakest table row(s). The first draft may have more rows than fit, and each row
+       usually renders on 2 to 4 lines.
+    2. Shorten long answer cells and paragraphs so they wrap onto fewer lines. Trimming a few
+       words while a value still wraps onto the same number of lines saves nothing; the analysis
+       gives line capacities where it could measure them.
+    3. Cut a whole sentence that repeats the resume, or merge two short paragraphs.
+    Keep the greeting, the closing and the signature. Free the lines needed plus about one line of
+    margin, and no more: every extra cut loses something the letter needed.
+
+OUTPUT (strict JSON)
+    edits            Only the placeholder values you change, as {key, value}.
+    tables           (when there are requirement tables) The full row list for each table: the
+                     rows you keep, in order, each edited as needed.
+    changes_summary  1 to 2 sentences: what you cut and about how many lines it should free.
+
+RULES
+    - No new facts, no new sentences, no new rows. Keep the letter's voice and wording style.
+    - No em dashes, en dashes or other long dashes, no emojis, no markdown, no {{ }} syntax.
+"""
+
+
+@with_loading("Fitting the cover letter to the page")
+def CL_RETRY(
+    *,
+    cover_letter: str,
+    placeholders: dict,
+    list_tables: list[dict],
+    rows: dict[str, list[list[str]]],
+    actual_pages: int,
+    target_pages: int,
+    last_page_fill_pct: float,
+    attempt: int,
+    max_attempts: int,
+    mbp_analysis=None,
+    target: str = "",
+    model: str | None = None,
+    cl_instructions: str | None = None,
+) -> dict:
+    """One cover-letter page-fit edit. Returns ``{placeholders, tables, changes_summary}``
+    with edits merged and tables replaced by the returned row lists."""
+    selected = _resolve_model(model)
+    keys = list(placeholders)
+    body = {
+        "target": target or "(not stated)",
+        "cover_letter": cover_letter,
+        "placeholders": placeholders,
+        "tables": {
+            lt["id"]: {"header": lt["header"], "rows": rows.get(lt["id"], [])} for lt in list_tables
+        },
+        "page_status": {
+            "pages_now": actual_pages,
+            "target_pages": target_pages,
+            "last_page_fill_pct": round(last_page_fill_pct * 100),
+            "attempt": f"{attempt} of {max_attempts}",
+        },
+    }
+    flat = dict(placeholders)
+    for lt in list_tables:
+        for ri, row in enumerate(rows.get(lt["id"], []), start=1):
+            for ci, cell in enumerate(row, start=1):
+                flat[cell_key(lt["id"], ri, ci)] = cell
+    prompt = payload_json(body) + "\n" + _format_mbp_analysis(mbp_analysis) + _format_lengths(flat)
+    resp = ask_json(
+        selected,
+        append_additional_instructions(prompt, cl_instructions, CL_INSTRUCTIONS_TITLE),
+        build_retry_schema(keys, list_tables),
+        system=CL_RETRY_SYSTEM,
+        effort=EFFORT["cover_letter_retry"],
+    )
+    merged, _ = merge_edits(placeholders, resp.get("edits") or [], set(keys))
+    merged, _ = fix_typography(merged, placeholders)
+    new_rows = _rows_from_resp(resp.get("tables") or {}, list_tables) if list_tables else {}
+    # A table the model emptied on a retry is kept at its current rows: a
+    # page-fit pass may shorten tables, not delete them.
+    for lt in list_tables:
+        if not new_rows.get(lt["id"]) and rows.get(lt["id"]):
+            new_rows[lt["id"]] = rows[lt["id"]][:1]
+    return {
+        "placeholders": merged,
+        "tables": new_rows,
+        "changes_summary": resp.get("changes_summary", ""),
+    }
+
+
+# KNOB prompt.cover_letter.repair: rewrite values that break the voice guide's strip list
+CL_REPAIR_SYSTEM = """
+Some values in a cover letter break the candidate's voice rules (see the VOICE GUIDE below):
+they contain a dollar amount, a percentage or score, a headcount or user count, a ranking, a
+superlative award, "exactly" framing, or a requisition number. Rewrite only the flagged values so
+the flagged pattern is gone but the point stays, in the same voice, and no longer than now.
+Usually that means stating the achievement without the scoreboard.
+
+INPUT  flagged: {key: {value, problems}}
+OUTPUT edits: [{key, value}] for the values you rewrote; changes_summary: one sentence.
+No em dashes, en dashes or other long dashes, no emojis, no markdown.
+"""
+
+
+@with_loading("Repairing cover-letter voice")
+def CL_REPAIR(
+    *,
+    values: dict,
+    hits: dict[str, list[str]],
+    voice_guide: str = "",
+    model: str | None = None,
+) -> dict:
+    """Rewrite the flagged entries of the flat *values* map. Returns
+    ``{values, changed, changes_summary}``."""
+    selected = _resolve_model(model)
+    flagged_keys = [k for k in hits if k in values]
+    body = {"flagged": {k: {"value": values[k], "problems": hits[k]} for k in flagged_keys}}
+    schema = {
+        "type": "object",
+        "properties": {"edits": _edits_schema(flagged_keys), "changes_summary": {"type": "string"}},
+        "required": ["edits", "changes_summary"],
+        "additionalProperties": False,
+    }
+    resp = ask_json(
+        selected, payload_json(body), schema,
+        system=CL_REPAIR_SYSTEM + _voice_block(voice_guide), effort=EFFORT["repair"],
+    )
+    merged, changed = merge_edits(values, resp.get("edits") or [], set(flagged_keys))
+    merged, _ = fix_typography(merged, values)
+    return {"values": merged, "changed": changed, "changes_summary": resp.get("changes_summary", "")}

@@ -49,8 +49,13 @@ backend/
   pipeline.py              shared CLI + webapp helpers (context, page info, retry picker)
   constants.py             REMOVE_SENTINEL, TEMPLATE_MAP
   llm_integration/
-    LLM_CALL.py            resume prompts, schema, CALL / CALL_RETRY*; DEFAULT_MODEL
-    COVER_LETTER_CALL.py   cover-letter prompts + calls
+    LLM_CALL.py            resume prompts + schemas: CALL (first call), RETRY
+                           (page-fit edits), KEYWORD_REPAIR; DEFAULT_MODEL, EFFORT
+    COVER_LETTER_CALL.py   cover-letter prompts + calls (voice guide, retry, repair)
+    POSTING_CALL.py        job-posting declutter call
+    output_checks.py       local checks: typography, key-word coverage, CL strip list
+    cover_letter_voice_default.md  generic voice guide (personal one:
+                           backend/resources/cover_letter_voice.md, gitignored)
     mod_deg_examples.py    mod_deg rubric + examples (must stay brace-free)
     AI_API/api_scripts/
       api_gateway.py       MODELS registry, provider handlers, ask / ask_json
@@ -98,17 +103,27 @@ python -m backend.main -h           # CLI help; `examples` prints usage examples
 - `npm run dev` runs whichever `uvicorn` is on PATH, so **activate the project
   venv first**. The Microsoft Store `python` on PATH has none of the
   dependencies.
-- There is **no automated test suite**. Checks that need no venv or API key:
+- There are **focused regression scripts, not a comprehensive test suite**.
+  Checks that need no venv or API key:
   - `python -m py_compile <files>` for Python.
   - `npx vue-tsc -b` inside `frontend/resumate-webapp` for the frontend.
   - `python scripts/knobs.py --check` for knob and doc drift.
+  - `node --test scripts/check_frontend_persistence.cjs` checks frontend
+    persistence with the installed frontend dependencies (Node 22+ for the
+    test runner; the app's Node 18+ requirement is unchanged).
 - Checks that need the venv (and keys for LLM calls):
+  - `python scripts/pipeline_smoke.py` runs the synthetic pipeline with a fake
+    LLM by default. Optional `--live` makes at most eight real provider calls
+    and needs API keys. It uses temporary fixtures, not personal documents.
   - `python -m backend.main ... -o stream` prints the raw LLM reply without
     writing files.
   - `python -m backend.main -n -f tex` renders without calling the LLM.
   - `python -m backend.test_all_models --models <key> --formats tex` runs the
     real pipeline per model.
   - `python -m backend.page_metrics --render tex` dumps layout metrics.
+
+See [the pipeline rework validation report](docs/llm-pipeline-rework-validation.md)
+for recorded results and coverage limits.
 
 ## Invariants (don't break these)
 
@@ -118,6 +133,8 @@ python -m backend.main -h           # CLI help; `examples` prints usage examples
   see sensitive values only as `[KEY]` markers. The ACC is free text, so
   `scrub_acc` (`backend/sensitive_scan.py`) redacts any sensitive value in it
   to the same `[KEY]` markers before every LLM call that carries it.
+  The cover-letter voice guide is redacted the same way, using known sensitive
+  values from both the resume and cover letter before the guide is sent.
   For `.docx`, the text sent to the LLM is `visible_text()` (body + table
   cells, the same walk as the viewer), never `docx2txt`: header, footer and
   text-box text can't be seen or marked, so it is never sent. It stays in the
@@ -134,9 +151,25 @@ python -m backend.main -h           # CLI help; `examples` prints usage examples
   default cp1252 breaks on curly quotes). Binary formats stay binary.
 - **Lazy provider SDKs.** `anthropic`, `openai` and `google.genai` are imported
   inside handler functions only; module-level imports triple cold start.
-- **Prompt string rules.** `SYSTEM_PROMPT` is an f-string and retry sections
-  use `.format()`, so literal braces must be doubled. `mod_deg_examples.py` must
-  contain no braces at all. Prompts forbid em/en dashes and emojis in output.
+- **Separation of duties.** The first tailoring call does all content work
+  (ACC without summarization, decluttered posting in the webapp, soft one-line
+  page target) and returns `key_words_identified` + `changes_summary` alongside
+  the placeholder values. No new call produces `changes_made`; legacy API
+  fields remain for older outputs. The webapp does not pre-render before this
+  call. Page-fit retries get no ACC and no posting. Resume retries receive
+  the skeleton, current values, measured layout, target, key words and content
+  brief; they return edits with `_role`/`_url` keys locked. CL retries receive
+  the current letter/template, values, requirement-table rows, target and
+  layout, and return edits plus replacement row lists. Each pair has its own
+  model (`retry_model`, cover letter `model` / `retry_model`); declutter and
+  resume keyword repair run on the resume retry model. The resume's
+  Additional / Final Instructions are not sent to cover letters
+  (`cl_instructions` is). CLI parity is deferred: legacy retry wrappers,
+  one model, informational pre-render, no declutter or keyword-repair loop.
+- **Prompt string rules.** Prompts are plain strings; slots are `@@NAME@@`
+  markers filled with `.replace()`, so braces need no doubling.
+  `mod_deg_examples.py` must contain no braces at all. Prompts forbid em/en
+  dashes and emojis, and `output_checks.fix_typography` fixes slips locally.
   The user prompt is the payload as real JSON (`payload_json` in
   `LLM_CALL.py`, enums by value, non-ASCII kept), never `str(payload)`.
 - **Strict JSON schemas.** Output schemas list every property in `required`
@@ -169,8 +202,9 @@ python -m backend.main -h           # CLI help; `examples` prints usage examples
   `gemini.py`, `deepseek.py`, `xai.py` are old standalone scripts with their
   own `MODELS` dicts. Nothing imports them. The real registry is `MODELS` in
   `api_gateway.py`.
-- `CALL_RETRY_TEX` / `CALL_RETRY2_TEX` still exist as thin wrappers over
-  `_call_retry`; `backend/pipeline.py` picks the right one per format.
+- `CALL_RETRY*` still expose the CLI's payload-shaped interface through
+  `_retry_from_payload` to `RETRY`; `backend/pipeline.py` picks the right
+  wrapper per format. The webapp calls `RETRY` directly.
 - Routes that touch disk or run subprocesses are plain `def` (FastAPI runs
   them on a worker thread). An `async def` route that does blocking work
   freezes every other request, which is why edits used to hang during a

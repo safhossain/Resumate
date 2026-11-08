@@ -1219,7 +1219,7 @@ watch(
         <ol class="text-[11px] text-gray-500 space-y-1.5 list-decimal list-inside leading-relaxed">
           <li>Upload a <b class="text-gray-300">.docx</b>, <b class="text-gray-300">.txt</b>, or <b class="text-gray-300">.tex</b> resume in the left panel, or open a <b class="text-gray-300">saved session</b>.</li>
           <li><span class="text-blue-400">Highlight</span> text to mark as a <b class="text-blue-400">tailor</b> (LLM rewrites) or <b class="text-amber-400">sensitive</b> (local-only) placeholder.</li>
-          <li>Paste the <b class="text-gray-300">job posting</b> in the left panel. Optional <b class="text-gray-300">Additional Instructions</b> under ACC are saved with the session and sent with the resume and cover letter, including retries. <b class="text-gray-300">Final Instructions</b> below them are for this run only: not saved, appended last to the prompt, and they win over Additional Instructions on conflict.</li>
+          <li>Paste the <b class="text-gray-300">job posting</b> in the left panel. Optional <b class="text-gray-300">Additional Instructions</b> under ACC are saved with the session and apply to the resume, including page-fit edits. <b class="text-gray-300">Final Instructions</b> below them also apply only to the resume: not saved, appended last, and they win over Additional Instructions on conflict. Use the separate saved <b class="text-gray-300">Cover letter instructions</b> box in the Cover Letter panel for the letter and its page-fit edits.</li>
           <!-- KNOB-MIRROR pages.default: How-to-use text quotes the default -->
           <li>Pick model &amp; settings in the top bar. <b class="text-gray-300">Pages</b> defaults to 1 for both the resume and the cover letter; clear the box to drop the page limit.</li>
           <li><b class="text-gray-400">Faux</b> (top bar): when on, the LLM may add plausible skills or experience that fit your profile and the job; when off, it only rewrites using facts already in your resume and ACC.</li>
@@ -1313,7 +1313,7 @@ watch(
             class="flex-shrink-0 w-4 h-4 rounded-full border border-gray-600 text-gray-400 flex items-center justify-center text-[9px] font-semibold font-sans"
             aria-label="Cover letter tables tip"
           >i</span>
-          <span><b class="text-gray-400">Cover letters &amp; tables:</b> when generating a cover letter from an uploaded <b class="text-gray-400">.docx</b>, the LLM can also <b class="text-gray-400">add or remove table rows</b> automatically (e.g. a requirements-vs-skills table) — even in cells where you marked <b class="text-gray-400">no placeholders</b>. Cells that <i>do</i> contain a placeholder are only ever changed through that placeholder.</span>
+          <span><b class="text-gray-400">Cover letters &amp; tables:</b> in an uploaded <b class="text-gray-400">.docx</b>, consecutive rows with exactly one <b class="text-blue-400">tailor placeholder</b> filling each cell become a requirement list. The LLM can write more or fewer rows while preserving the row formatting. In other tables, it can add or remove rows and edit cells without placeholders; placeholder-bearing cells are changed through their placeholder values.</span>
         </p>
         <p
           v-if="session.activeFileFormat === 'tex'"

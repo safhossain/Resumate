@@ -51,7 +51,7 @@ async function goHome() {
 </script>
 
 <template>
-  <header class="flex items-center gap-4 px-5 py-2.5 bg-gray-900 border-b border-gray-800 flex-shrink-0">
+  <header class="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-2.5 bg-gray-900 border-b border-gray-800 flex-shrink-0">
     <!-- logo + title: one button, so both go home -->
     <button
       type="button"
@@ -65,12 +65,29 @@ async function goHome() {
     </button>
 
     <!-- model -->
-    <label class="flex items-center gap-1.5 text-xs text-gray-400">
+    <label class="flex min-w-0 max-w-full items-center gap-1.5 text-xs text-gray-400">
       Model
       <select
         v-model="pipeline.model"
-        class="bg-gray-800 border border-gray-700 rounded px-2 py-1 text-sm text-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
+        class="min-w-0 max-w-full bg-gray-800 border border-gray-700 rounded px-2 py-1 text-sm text-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
       >
+        <option v-for="m in pipeline.models" :key="m.key" :value="m.key">
+          {{ m.key }} ({{ m.tier }})
+        </option>
+      </select>
+    </label>
+
+    <!-- retry model: page-fit edits + job-posting declutter -->
+    <label
+      class="flex min-w-0 max-w-full items-center gap-1.5 text-xs text-gray-400"
+      title="Model for the page-fit retries (automatic and manual) and for decluttering the job posting. These calls only trim to fit, so a lighter model usually does fine."
+    >
+      Retry&nbsp;model
+      <select
+        v-model="pipeline.retryModel"
+        class="min-w-0 max-w-full bg-gray-800 border border-gray-700 rounded px-2 py-1 text-sm text-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
+      >
+        <option value="">same as model</option>
         <option v-for="m in pipeline.models" :key="m.key" :value="m.key">
           {{ m.key }} ({{ m.tier }})
         </option>

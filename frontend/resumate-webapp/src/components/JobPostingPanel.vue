@@ -27,7 +27,7 @@ const pipeline = usePipelineStore()
     <label class="text-xs text-gray-500 mt-3 mb-1 uppercase tracking-wider">Additional Instructions</label>
     <textarea
       v-model="pipeline.additionalInstructions"
-      placeholder="Optional. Saved with this session. Sent with every LLM call, including retries."
+      placeholder="Optional. Saved with this session. Sent with every resume LLM call, including page-fit retries. Cover letters have their own box."
       @blur="pipeline.flushSessionText()"
       class="min-h-[100px] max-h-[320px] resize-y bg-gray-800/60 border border-gray-700 rounded-lg p-3 text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:ring-1 focus:ring-blue-500"
     />
@@ -39,7 +39,7 @@ const pipeline = usePipelineStore()
     </label>
     <textarea
       v-model="pipeline.finalInstructions"
-      placeholder="Optional, this run only. Not saved with the session; cleared when you switch sessions. Appended last to the prompt and overrides Additional Instructions on conflict."
+      placeholder="Optional, this run only (resume calls). Not saved with the session; cleared when you switch sessions. Appended last to the prompt and overrides Additional Instructions on conflict."
       class="min-h-[80px] max-h-[320px] resize-y bg-gray-800/60 border border-dashed border-gray-700 rounded-lg p-3 text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:ring-1 focus:ring-blue-500"
     />
 

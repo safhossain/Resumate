@@ -13,11 +13,11 @@ Many AI resume tools exist (open source and commercial). Typical pattern: extrac
 | | **Resumate** | Typical OSS / SaaS resume AI |
 |---|---|---|
 | **Template** | You bring your own `.docx`, `.tex`, or `.txt` | Tool-owned HTML, Typst, or form UI |
-| **What the LLM edits** | Only placeholder values; layout/fonts/structure stay read-only | Whole resume content (often from scratch) |
+| **What the LLM edits** | Resume placeholder values; the user's template is retained. Cover letters also support DOCX table rows | Whole resume content (often from scratch) |
 | **Output formats** | docx, tex --> PDF, txt from one pipeline | Typically PDF-only |
 | **Sensitive data** | `sensitive_fields.json` never sent to the LLM | Contact info usually goes through the model/API |
 | **Rewrite control** | `MOD_DEG` (5 levels) + `--faux` | Depends tbh |
-| **Page limit (docx/tex)** | Post-render check + retries with char budget + widow targeting | Rare; Rescume uses Typst-only auto-fit; HR-Breaker relies on fixed HTML layout |
+| **Page limit (docx/tex)** | Post-render checks + focused page-fit edits using measured layout | Rare; Rescume uses Typst-only auto-fit; HR-Breaker relies on fixed HTML layout |
 
 ## How to Run
 
@@ -57,6 +57,31 @@ Click the star next to a saved session to pin it above unstarred sessions. A fil
 
 In a `.docx`, text in headers, footers and text boxes isn't shown in the viewer, so it can't be marked. It is kept in your output exactly as it is and is never sent to the LLM; the viewer shows a short note when the document has any.
 
+#### Tailoring and page-fit edits
+
+The first resume call does the content work: it uses your resume, Additional Candidate Context (ACC), the job posting, and the rewrite controls. A page limit is a soft target at this stage. The webapp does not pre-render the original resume or impose character budgets before this call.
+
+Long postings first pass through a declutter call that removes pay, benefits and application/legal boilerplate while keeping the role and company text. This runs on the resume retry model. Earlier outputs in the same session cache the result for the exact same posting; short postings skip the call, and a failed or suspiciously short result falls back to the raw posting.
+
+After rendering, a resume that exceeds its page target gets one automatic page-fit edit. You can request another edit from the output panel. These calls get the current values, resume skeleton, measured layout, target role/company, tailoring summary and key words to preserve. They do not receive the ACC or job posting. Keys containing `_role` or `_url` are locked during these edits. If an edit fits but removes a key word that was present before, an optional repair tries to restore it without lengthening the edited values; the repair is kept only if the rendered result still fits. TXT has no page-limit processing.
+
+Four model choices are remembered per session:
+
+- **Resume model** and **retry model** in the top bar. The retry model handles posting declutter, resume page-fit edits and keyword repair; its default is the resume model.
+- **CL model** and **CL retry model** in the Cover Letter panel. The CL model defaults to the model that produced the selected resume output, and CL retries default to that CL model.
+
+**Additional Instructions** are saved with the session and apply to resume generation and page-fit edits. **Final Instructions** apply to those resume calls too, take precedence when they conflict, and are cleared when you switch sessions. The cover letter has its own saved **Cover letter instructions** box. Sensitive placeholder values you edit are also saved with the session and filled in locally. Known sensitive values in the ACC are replaced with `[KEY]` markers before an LLM call.
+
+The Changes tab shows a short summary for each stage, the identified key words (including ones missing from the final placeholder values), and the posting used for tailoring. The Diff tab still compares actual field values against the original or previous stage. The LLM no longer produces a separate per-key `changes_made` list.
+
+#### Cover letters
+
+Generate a cover letter from a tailored resume, either with your own uploaded template or as freeform TXT. The initial call uses the masked tailored resume, the posting used for that resume, its ACC and key words, plus the cover letter's own instructions. Resume Additional/Final Instructions are not sent to cover letters. Uploaded DOCX/TEX letters can receive up to two automatic page-fit edits using the current letter and measured layout, without the ACC or posting.
+
+For voice and style, the app reads `backend/resources/cover_letter_voice.md` on each generation. This personal file is gitignored. If it is missing, unreadable or empty, the app uses `backend/llm_integration/cover_letter_voice_default.md` and recommends adding your own guide. Like the ACC, the guide is scanned for known sensitive values from both documents and those values are replaced with markers before it is sent. The output shows which guide was used. A local phrase check can request one focused repair of flagged wording; em/en dashes and emojis are also cleaned up locally.
+
+In a DOCX cover-letter requirement table, a contiguous block of rows with one tailor placeholder per cell becomes a variable-length row list. The model can write as many or as few rows as needed, preserving the template's row formatting. Other tables retain the existing guarded add/delete/edit actions. The letter's Changes and Diff views show its summaries, table changes and check notes.
+
 Tailoring, page-limit retries and cover-letter generation run in the background, so you can keep editing placeholders while they work. While a run is going, its button turns into a red **Cancel** with the elapsed time. Cancelling frees the UI right away; the request already sent to the LLM still finishes (and is billed), but its result is thrown away. When that late reply arrives, a short popup next to the mute button says it was ignored. A run always uses your placeholders as they were when you clicked, so edits made meanwhile apply to the next run. If you reload the page or switch sessions mid-run, the run keeps going and the app picks it back up when you reopen that session.
 
 The webapp plays the iPhone sound when a resume is ready, including after a manual retry, and the Samsung sound when a cover letter is ready.
@@ -70,6 +95,9 @@ Terminal 2:
 > npm run dev --prefix frontend/resumate-webapp
 
 ### Option 2: CLI ONLY
+
+The CLI shares the first-call and page-fit prompt code, but its orchestration has not yet adopted the full webapp rework. It still uses one `--model` for generation and retries and retains an informational pre-render for DOCX/TEX page limits; those baseline metrics are not sent to the first LLM call. Posting declutter, a separate retry-model flag, and keyword preservation/repair in the CLI retry loop remain deferred.
+
 Default (uses all default flags; LLM default is `claude/opus-5`)
 > python -m backend.main
 
@@ -79,6 +107,8 @@ Help:
 #### LLM models
 Keys live in `backend/llm_integration/AI_API/api_scripts/api_gateway.py` (`MODELS`).
 CLI `-m` / `--model` and the webapp both default to `claude/opus-5` (`DEFAULT_MODEL` in `LLM_CALL.py`).
+
+For adaptive-thinking Claude models, call-specific effort is medium for resume tailoring, high for cover-letter writing, and low for page-fit edits, declutter and repairs. Other providers currently ignore this effort override. The settings live in `EFFORT` in `LLM_CALL.py`.
 
 | Key | Provider | Role |
 |---|---|---|
@@ -128,6 +158,23 @@ CLI `-m` / `--model` and the webapp both default to `claude/opus-5` (`DEFAULT_MO
 2. Skip LLM: just render template with original placeholders
 > python -m backend.main -n -p posting_3.txt -f doc
 
+### Verification
 
+Focused regression checks are available; there is no comprehensive test suite.
+From the project root, with the project venv active and frontend dependencies
+installed:
 
+```bash
+python scripts/pipeline_smoke.py
+node --test scripts/check_frontend_persistence.cjs
+python scripts/knobs.py --check
+```
 
+The pipeline smoke check uses synthetic documents and a fake LLM by default.
+Add `--live` for a bounded run of at most eight real provider calls; this needs
+API keys. The frontend persistence check requires Node 22+ for its test runner
+(the app still requires Node 18+). Run `npx vue-tsc -b` inside
+`frontend/resumate-webapp` for frontend type checking.
+
+See [the pipeline rework validation report](docs/llm-pipeline-rework-validation.md)
+for results and coverage limits.

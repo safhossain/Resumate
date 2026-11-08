@@ -52,6 +52,8 @@ def get_session(session_id: str):
         tex_pdf_url=data.get("tex_pdf_url"),
         acc=data.get("acc", ""),
         additional_instructions=data.get("additional_instructions", ""),
+        cl_instructions=data.get("cl_instructions", ""),
+        model_prefs=data.get("model_prefs") or {},
         jinja_hazards=[JinjaHazard(**h) for h in data.get("jinja_hazards", [])],
         hidden_hazard_count=data.get("hidden_hazard_count", 0),
         hidden_text_parts=data.get("hidden_text_parts", []),
@@ -137,3 +139,45 @@ def _delete(session_id: str) -> None:
     runs.cancel_session_runs(session_id)
     runs.wait_for_session_threads(session_id, timeout_s=2.0)
     session_store.delete_session(session_id)
+
+
+class ClInstructionsUpdateRequest(BaseModel):
+    cl_instructions: str
+
+
+@router.patch("/sessions/{session_id}/cl-instructions")
+def update_session_cl_instructions(session_id: str, body: ClInstructionsUpdateRequest):
+    try:
+        session_store.update_session(session_id, {"cl_instructions": body.cl_instructions})
+    except FileNotFoundError:
+        raise HTTPException(404, "Session not found")
+    return {"ok": True}
+
+
+# Model pickers remembered per session. "" means: resume = default model,
+# the others = same as their init model.
+MODEL_PREF_KEYS = ("resume", "resume_retry", "cl", "cl_retry")
+
+
+class ModelPrefsUpdateRequest(BaseModel):
+    model_prefs: dict[str, str]
+
+
+@router.patch("/sessions/{session_id}/model-prefs")
+def update_session_model_prefs(session_id: str, body: ModelPrefsUpdateRequest):
+    from backend.llm_integration.LLM_CALL import MODELS
+
+    prefs = {}
+    for key, value in body.model_prefs.items():
+        if key not in MODEL_PREF_KEYS:
+            raise HTTPException(400, f"Unknown model preference: {key}")
+        if value and value not in MODELS:
+            raise HTTPException(400, f"Unknown model: {value}")
+        prefs[key] = value or ""
+    try:
+        with session_store.session_lock(session_id):
+            current = session_store.get_session(session_id).get("model_prefs") or {}
+            session_store.update_session(session_id, {"model_prefs": {**current, **prefs}})
+    except FileNotFoundError:
+        raise HTTPException(404, "Session not found")
+    return {"ok": True}
