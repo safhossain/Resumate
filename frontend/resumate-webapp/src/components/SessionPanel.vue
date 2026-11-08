@@ -28,13 +28,13 @@ function onFileInput(e: Event) {
 }
 
 async function handleFile(file: File) {
-  await pipeline.flushAdditionalInstructions()
+  await pipeline.flushSessionText()
   pipeline.reset()
   await session.upload(file)
 }
 
 async function openSession(id: string) {
-  await pipeline.flushAdditionalInstructions()
+  await pipeline.flushSessionText()
   pipeline.reset()
   await session.loadSession(id)
 }

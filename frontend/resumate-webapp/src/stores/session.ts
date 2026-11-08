@@ -65,6 +65,8 @@ export const useSessionStore = defineStore('session', () => {
   const texPdfUrl = ref<string | null>(null)
   const jinjaHazards = ref<JinjaHazard[]>([])
   const hiddenHazardCount = ref(0)
+  /** docx header/footer/text-box regions holding text (kept local, never sent). */
+  const hiddenTextParts = ref<string[]>([])
   const isUploading = ref(false)
   const savedSessions = ref<SessionSummary[]>([])
   const pendingSessionStars = ref(new Set<string>())
@@ -144,6 +146,9 @@ export const useSessionStore = defineStore('session', () => {
   const activeHiddenHazardCount = computed(() =>
     viewingCoverLetter.value ? coverLetter.value?.hidden_hazard_count ?? 0 : hiddenHazardCount.value,
   )
+  const activeHiddenTextParts = computed<string[]>(() =>
+    viewingCoverLetter.value ? coverLetter.value?.hidden_text_parts ?? [] : hiddenTextParts.value,
+  )
   const activeHasJinjaHazards = computed(
     () => activeJinjaHazards.value.length > 0 || activeHiddenHazardCount.value > 0,
   )
@@ -174,6 +179,7 @@ export const useSessionStore = defineStore('session', () => {
     texPdfUrl.value = null
     jinjaHazards.value = []
     hiddenHazardCount.value = 0
+    hiddenTextParts.value = []
     coverLetter.value = null
     activeDoc.value = 'resume'
   }
@@ -191,6 +197,7 @@ export const useSessionStore = defineStore('session', () => {
       texPdfUrl.value = res.tex_pdf_url
       jinjaHazards.value = res.jinja_hazards ?? []
       hiddenHazardCount.value = res.hidden_hazard_count ?? 0
+      hiddenTextParts.value = res.hidden_text_parts ?? []
       placeholders.value = {}
       coverLetter.value = null
       activeDoc.value = 'resume'
@@ -401,13 +408,14 @@ export const useSessionStore = defineStore('session', () => {
     texPdfUrl.value = data.tex_pdf_url
     jinjaHazards.value = data.jinja_hazards ?? []
     hiddenHazardCount.value = data.hidden_hazard_count ?? 0
+    hiddenTextParts.value = data.hidden_text_parts ?? []
     coverLetter.value = data.cover_letter ?? null
     activeDoc.value = 'resume'
 
     // Restore persisted ACC and additional instructions (lazy import avoids circular dep)
     const { usePipelineStore } = await import('./pipeline')
     const pipeline = usePipelineStore()
-    pipeline.acc = data.acc ?? ''
+    pipeline.replaceAcc(data.acc ?? '')
     pipeline.replaceAdditionalInstructions(data.additional_instructions ?? '')
     // A run started earlier (before a reload or session switch) may still be
     // going: follow it again so its Cancel button and result come back.
@@ -445,6 +453,7 @@ export const useSessionStore = defineStore('session', () => {
     texPdfUrl,
     jinjaHazards,
     hiddenHazardCount,
+    hiddenTextParts,
     isUploading,
     savedSessions,
     pendingSessionStars,
@@ -467,6 +476,7 @@ export const useSessionStore = defineStore('session', () => {
     activePlaceholderList,
     activeJinjaHazards,
     activeHiddenHazardCount,
+    activeHiddenTextParts,
     activeHasJinjaHazards,
     activeFileFormat,
     clHasJinjaHazards,

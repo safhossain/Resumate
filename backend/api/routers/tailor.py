@@ -279,11 +279,12 @@ def _verify_no_sensitive_leak(doc_view: dict, template_path: Path) -> None:
     """Backstop privacy guard: 400 when sensitive text survives templating.
 
     Extracts the generated template's text with the same extractor that later
-    builds ``full_resume`` for the LLM (docx2txt for docx; plain read for
-    txt/tex) and fails loudly if any sensitive placeholder's captured text is
-    still present. This catches both mapping bugs and second, unmarked
-    occurrences of the same sensitive string — either would otherwise be sent
-    to the LLM.
+    builds ``full_resume`` for the LLM (``visible_text``: body + table cells
+    for docx; plain read for txt/tex) and fails loudly if any sensitive
+    placeholder's captured text is still present. This catches both mapping
+    bugs and second, unmarked occurrences of the same sensitive string in the
+    visible document — either would otherwise be sent to the LLM. Copies in a
+    docx header/footer/text box are fine: that text is never sent.
 
     *doc_view* is the dict holding the document's placeholders/file_format —
     the session root for the resume, or the ``cover_letter`` sub-document.
@@ -295,9 +296,9 @@ def _verify_no_sensitive_leak(doc_view: dict, template_path: Path) -> None:
         return
 
     if doc_view["file_format"] == "docx":
-        import docx2txt
+        from backend.parsers_and_generators.docx_structure import visible_text
 
-        text = docx2txt.process(str(template_path)) or ""
+        text = visible_text(template_path)
     else:
         text = template_path.read_text(encoding="utf-8")
 
@@ -312,8 +313,8 @@ def _verify_no_sensitive_leak(doc_view: dict, template_path: Path) -> None:
             "Sensitive placeholder(s) still present in the generated template: "
             f"{', '.join(leaked)}. The captured text appears in the document "
             "after tokenization — possibly a second, unmarked occurrence of the "
-            "same text (check tables, headers, and repeated mentions). Aborted "
-            "to avoid sending sensitive data to the LLM.",
+            "same text (check tables and repeated mentions, and mark them too). "
+            "Aborted to avoid sending sensitive data to the LLM.",
         )
 
 
@@ -351,7 +352,7 @@ def write_template(view: dict, original: Path, template: Path) -> None:
     elif fmt == "docx":
         from docx import Document
 
-        from ..docx_structure import iter_document_paragraphs
+        from backend.parsers_and_generators.docx_structure import iter_document_paragraphs
 
         shutil.copy2(original, template)
         word_doc = Document(str(template))

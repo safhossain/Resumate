@@ -32,6 +32,9 @@ class UploadResponse(BaseModel):
     jinja_hazards: list[JinjaHazard] = []
     # Delimiters found outside the visible text (docx tables/headers/footers).
     hidden_hazard_count: int = 0
+    # docx regions with text the viewer doesn't show (header, footer, text box).
+    # That text stays in the output and is never sent to the LLM.
+    hidden_text_parts: list[str] = []
 
 
 class PlaceholderCreate(BaseModel):
@@ -189,6 +192,9 @@ class CoverLetterInfo(BaseModel):
     outputs: list = []
     jinja_hazards: list[JinjaHazard] = []
     hidden_hazard_count: int = 0
+    # docx regions with text the viewer doesn't show (header, footer, text box).
+    # That text stays in the output and is never sent to the LLM.
+    hidden_text_parts: list[str] = []
     tex_pdf_url: Optional[str] = None
     # True when a resume manual retry happened after the latest CL output —
     # the letter no longer reflects the current resume.
@@ -251,6 +257,9 @@ class SessionDetail(BaseModel):
     additional_instructions: str = ""
     jinja_hazards: list[JinjaHazard] = []
     hidden_hazard_count: int = 0
+    # docx regions with text the viewer doesn't show (header, footer, text box).
+    # That text stays in the output and is never sent to the LLM.
+    hidden_text_parts: list[str] = []
     cover_letter: Optional[CoverLetterInfo] = None
     starred: bool = False
 

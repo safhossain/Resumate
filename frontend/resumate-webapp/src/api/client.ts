@@ -35,6 +35,9 @@ export interface UploadResponse {
   tex_pdf_url: string | null
   jinja_hazards: JinjaHazard[]
   hidden_hazard_count: number
+  /** docx regions with text the viewer doesn't show ('header', 'footer',
+   * 'text box'). Kept in the output, never sent to the LLM. */
+  hidden_text_parts?: string[]
 }
 
 export type DocKind = 'resume' | 'cover_letter'
@@ -155,6 +158,9 @@ export interface CoverLetterInfo {
   outputs: unknown[]
   jinja_hazards: JinjaHazard[]
   hidden_hazard_count: number
+  /** docx regions with text the viewer doesn't show ('header', 'footer',
+   * 'text box'). Kept in the output, never sent to the LLM. */
+  hidden_text_parts?: string[]
   tex_pdf_url: string | null
   stale: boolean
 }
@@ -206,6 +212,9 @@ export interface SessionDetail {
   additional_instructions: string
   jinja_hazards: JinjaHazard[]
   hidden_hazard_count: number
+  /** docx regions with text the viewer doesn't show ('header', 'footer',
+   * 'text box'). Kept in the output, never sent to the LLM. */
+  hidden_text_parts?: string[]
   cover_letter: CoverLetterInfo | null
 }
 

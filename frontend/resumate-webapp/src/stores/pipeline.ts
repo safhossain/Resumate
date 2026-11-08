@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, type Ref } from 'vue'
 import type {
   TailorResponse,
   ModelsResponse,
@@ -164,76 +164,107 @@ export const usePipelineStore = defineStore('pipeline', () => {
   /* ── actions ────────────────────────────────────────────────────── */
 
   /* ── persist ACC and additional instructions (debounced 1 s) ──── */
-  let _accSaveTimer: ReturnType<typeof setTimeout> | null = null
-  watch(acc, (value) => {
-    const session = useSessionStore()
-    if (!session.sessionId) return
-    if (_accSaveTimer) clearTimeout(_accSaveTimer)
-    _accSaveTimer = setTimeout(() => {
-      apiUpdateAcc(session.sessionId!, value).catch(() => { /* silent */ })
-    }, SAVE_DEBOUNCE_MS)
-  })
+  /** Debounced save of one session text box (ACC, Additional Instructions).
+   * Edits remember the session they were typed in, so a flush after a
+   * session switch still writes to the right session; `flush()` runs on
+   * blur and before every switch, `flushOnPageHide()` when the tab closes,
+   * and `replace()` sets the box from a load/reset without saving. */
+  function sessionTextSaver(
+    source: Ref<string>,
+    label: string,
+    save: (sessionId: string, value: string) => Promise<unknown>,
+    beacon: (sessionId: string, value: string) => { url: string; body: unknown },
+  ) {
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let pending: { sessionId: string; value: string } | null = null
+    /** Bumped by replace(). One watch flush consumes every bump, so a
+     * programmatic replace cannot swallow the next edit. */
+    let applyGen = 0
+    let seenGen = 0
 
-  let _instrSaveTimer: ReturnType<typeof setTimeout> | null = null
-  let _instrPending: { sessionId: string; value: string } | null = null
-  /** Bumped by load/reset. One watch flush consumes every bump, so a
-   * programmatic replace cannot swallow the next edit. */
-  let _instrApplyGen = 0
-  let _instrSeenGen = 0
+    watch(source, (value) => {
+      if (seenGen !== applyGen) {
+        seenGen = applyGen
+        return
+      }
+      const sessionId = useSessionStore().sessionId
+      if (!sessionId) return
+      pending = { sessionId, value }
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(() => { void flush() }, SAVE_DEBOUNCE_MS)
+    })
 
-  watch(additionalInstructions, (value) => {
-    if (_instrSeenGen !== _instrApplyGen) {
-      _instrSeenGen = _instrApplyGen
-      return
+    /** Write any not-yet-saved text to the session it was typed in. */
+    async function flush() {
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
+      const p = pending
+      pending = null
+      if (!p) return
+      try {
+        await save(p.sessionId, p.value)
+      } catch (err) {
+        if (!pending) pending = p
+        console.error(`Could not save ${label}`, err)
+      }
     }
-    const sessionId = useSessionStore().sessionId
-    if (!sessionId) return
-    _instrPending = { sessionId, value }
-    if (_instrSaveTimer) clearTimeout(_instrSaveTimer)
-    _instrSaveTimer = setTimeout(() => {
-      void flushAdditionalInstructions()
-    }, SAVE_DEBOUNCE_MS)
-  })
 
-  /** Write any not-yet-saved instructions to the session they were typed in. */
-  async function flushAdditionalInstructions() {
-    if (_instrSaveTimer) {
-      clearTimeout(_instrSaveTimer)
-      _instrSaveTimer = null
+    function flushOnPageHide() {
+      const p = pending
+      if (!p) return
+      if (timer) clearTimeout(timer)
+      timer = null
+      pending = null
+      const { url, body } = beacon(p.sessionId, p.value)
+      fetch(url, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        keepalive: true,
+      }).catch(() => { /* page is going away */ })
     }
-    const pending = _instrPending
-    _instrPending = null
-    if (!pending) return
-    try {
-      await apiUpdateInstructions(pending.sessionId, pending.value)
-    } catch (err) {
-      if (!_instrPending) _instrPending = pending
-      console.error('Could not save additional instructions', err)
+
+    function replace(value: string) {
+      if (source.value === value) return
+      applyGen++
+      source.value = value
     }
+
+    return { flush, flushOnPageHide, replace }
+  }
+
+  const accSaver = sessionTextSaver(acc, 'ACC', apiUpdateAcc, (sid, value) => ({
+    url: `/api/sessions/${sid}/acc`,
+    body: { acc: value },
+  }))
+  const instructionsSaver = sessionTextSaver(
+    additionalInstructions,
+    'additional instructions',
+    apiUpdateInstructions,
+    (sid, value) => ({
+      url: `/api/sessions/${sid}/additional-instructions`,
+      body: { additional_instructions: value },
+    }),
+  )
+
+  /** Save pending ACC + Additional Instructions edits now (blur, and before
+   * any session switch / home so the last keystrokes aren't lost). */
+  async function flushSessionText() {
+    await Promise.all([accSaver.flush(), instructionsSaver.flush()])
   }
 
   if (typeof window !== 'undefined') {
     window.addEventListener('pagehide', () => {
-      const pending = _instrPending
-      if (!pending) return
-      if (_instrSaveTimer) clearTimeout(_instrSaveTimer)
-      _instrSaveTimer = null
-      _instrPending = null
-      fetch(`/api/sessions/${pending.sessionId}/additional-instructions`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ additional_instructions: pending.value }),
-        keepalive: true,
-      }).catch(() => { /* page is going away */ })
+      accSaver.flushOnPageHide()
+      instructionsSaver.flushOnPageHide()
     })
   }
 
-  /** Replace the box from session load or reset without scheduling a save. */
-  function replaceAdditionalInstructions(value: string) {
-    if (additionalInstructions.value === value) return
-    _instrApplyGen++
-    additionalInstructions.value = value
-  }
+  /** Set the boxes from a session load or reset without scheduling a save. */
+  const replaceAcc = accSaver.replace
+  const replaceAdditionalInstructions = instructionsSaver.replace
 
   async function loadModels() {
     try {
@@ -545,7 +576,7 @@ export const usePipelineStore = defineStore('pipeline', () => {
     latestOutput.value = null
     error.value = null
     jobPosting.value = ''
-    acc.value = ''
+    replaceAcc('')
     replaceAdditionalInstructions('')
     finalInstructions.value = ''
     latestClOutput.value = null
@@ -564,8 +595,9 @@ export const usePipelineStore = defineStore('pipeline', () => {
     acc,
     additionalInstructions,
     finalInstructions,
+    replaceAcc,
     replaceAdditionalInstructions,
-    flushAdditionalInstructions,
+    flushSessionText,
     quickLabel,
     completionSoundsMuted,
     toggleCompletionSounds,

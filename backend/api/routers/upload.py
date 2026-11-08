@@ -69,6 +69,40 @@ def ensure_hazard_fields(session_id: str, session: dict) -> dict:
     )
 
 
+def hidden_text_parts_for(original_path: Path, file_format: str) -> list[str]:
+    """docx regions holding text the viewer doesn't show; [] for txt/tex."""
+    if file_format != "docx":
+        return []
+    from backend.parsers_and_generators.docx_structure import hidden_text_parts
+
+    return hidden_text_parts(original_path)
+
+
+def ensure_hidden_text_fields(session_id: str, session: dict) -> dict:
+    """Backfill ``hidden_text_parts`` (resume + cover letter) on older sessions."""
+    updates: dict = {}
+    if "hidden_text_parts" not in session:
+        try:
+            original = session_store.original_file_path(session_id)
+            updates["hidden_text_parts"] = hidden_text_parts_for(original, session["file_format"])
+        except Exception:
+            updates["hidden_text_parts"] = []
+    cl = session.get("cover_letter")
+    if cl and "hidden_text_parts" not in cl:
+        parts: list[str] = []
+        if cl.get("uploaded"):
+            try:
+                original = session_store.original_file_path(session_id, "cover_letter")
+                parts = hidden_text_parts_for(original, cl["file_format"])
+            except Exception:
+                parts = []
+        cl = {**cl, "hidden_text_parts": parts}
+        updates["cover_letter"] = cl
+    if not updates:
+        return session
+    return session_store.update_session(session_id, updates)
+
+
 def _count_hidden_hazards(original_path: Path, raw_text: str, file_format: str) -> int:
     """Count delimiter sequences living outside the visible raw_text.
 
@@ -140,7 +174,7 @@ def _process_docx(file_path: Path) -> tuple[str, list[dict], str]:
     from docx.table import Table
     from docx.text.paragraph import Paragraph
 
-    from ..docx_structure import cell_text, iter_unique_cells
+    from backend.parsers_and_generators.docx_structure import cell_text, iter_unique_cells
 
     doc = Document(str(file_path))
     html_parts: list[str] = []
@@ -296,6 +330,7 @@ def upload_file(file: UploadFile = File(...)):
 
     jinja_hazards = find_jinja_hazards(raw_text, file_format)
     hidden_hazard_count = _count_hidden_hazards(original_path, raw_text, file_format)
+    hidden_text_parts = hidden_text_parts_for(original_path, file_format)
 
     now = datetime.now(timezone.utc).isoformat()
     session_data = {
@@ -314,6 +349,7 @@ def upload_file(file: UploadFile = File(...)):
         "outputs": [],
         "jinja_hazards": jinja_hazards,
         "hidden_hazard_count": hidden_hazard_count,
+        "hidden_text_parts": hidden_text_parts,
         # Offset-coordinate version. "v2" raw_text includes table cells (docx);
         # sessions created before table support lack this key and keep v1
         # (body-paragraphs-only) semantics at template-generation time.
@@ -330,4 +366,5 @@ def upload_file(file: UploadFile = File(...)):
         tex_pdf_url=tex_pdf_url,
         jinja_hazards=[JinjaHazard(**h) for h in jinja_hazards],
         hidden_hazard_count=hidden_hazard_count,
+        hidden_text_parts=hidden_text_parts,
     )

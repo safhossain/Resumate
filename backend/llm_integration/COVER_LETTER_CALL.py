@@ -24,7 +24,7 @@ total, mirroring the resume pipeline). txt has no pages, so no retries.
 from __future__ import annotations
 
 from .AI_API.api_scripts.api_gateway import ask_json
-from .LLM_CALL import _resolve_model, append_user_instructions
+from .LLM_CALL import _resolve_model, append_user_instructions, payload_json
 from backend.loading_spinner import with_loading
 
 
@@ -290,7 +290,7 @@ def CL_CALL_TEMPLATE(
 
     resp = ask_json(
         selected,
-        append_user_instructions(str(body), additional_instructions, final_instructions),
+        append_user_instructions(payload_json(body), additional_instructions, final_instructions),
         schema,
         system=system,
     )
@@ -320,7 +320,7 @@ def CL_CALL_FREEFORM(
     system = _FREEFORM_SYSTEM + _SHARED_RULES
     resp = ask_json(
         selected,
-        append_user_instructions(str(body), additional_instructions, final_instructions),
+        append_user_instructions(payload_json(body), additional_instructions, final_instructions),
         FREEFORM_SCHEMA,
         system=system,
     )

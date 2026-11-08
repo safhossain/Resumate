@@ -56,7 +56,9 @@ backend/
       api_gateway.py       MODELS registry, provider handlers, ask / ask_json
       contracts.py         LLM_I / LLM_O / MOD_DEG
   parsers_and_generators/  per-format handlers (docx, tex, txt), escaping,
-                           Jinja render, pdflatex, page counting, MBP analysis
+                           Jinja render, pdflatex, page counting, MBP analysis;
+                           docx_structure.py = the docx body + tables walk
+                           (viewer offsets, template tokens, LLM text)
   api/
     main.py                FastAPI app, CORS, /api/health, static sessions
     models.py              Pydantic request/response models
@@ -67,7 +69,7 @@ backend/
     routers/               upload, placeholders, tailor (+ /retry, /models),
                            sessions, output, cover_letter, runs (status/cancel)
     table_actions.py       docx table add/delete/edit for cover letters
-    reserved_placeholders.py, preview.py, docx_structure.py
+    reserved_placeholders.py, preview.py
 frontend/resumate-webapp/src/
   api/client.ts            typed fetch client, waitForApi()
   stores/session.ts        session + placeholders + active document
@@ -116,6 +118,11 @@ python -m backend.main -h           # CLI help; `examples` prints usage examples
   see sensitive values only as `[KEY]` markers. The ACC is free text, so
   `scrub_acc` (`backend/sensitive_scan.py`) redacts any sensitive value in it
   to the same `[KEY]` markers before every LLM call that carries it.
+  For `.docx`, the text sent to the LLM is `visible_text()` (body + table
+  cells, the same walk as the viewer), never `docx2txt`: header, footer and
+  text-box text can't be seen or marked, so it is never sent. It stays in the
+  file and is rendered locally; the viewer shows a note when it exists
+  (`hidden_text_parts`).
 - **Offset contract.** Every format renders one
   `<div data-element-id data-offset class="resume-element">` per element.
   Placeholder offsets index into `raw_text`. Read the contract in
@@ -130,6 +137,8 @@ python -m backend.main -h           # CLI help; `examples` prints usage examples
 - **Prompt string rules.** `SYSTEM_PROMPT` is an f-string and retry sections
   use `.format()`, so literal braces must be doubled. `mod_deg_examples.py` must
   contain no braces at all. Prompts forbid em/en dashes and emojis in output.
+  The user prompt is the payload as real JSON (`payload_json` in
+  `LLM_CALL.py`, enums by value, non-ASCII kept), never `str(payload)`.
 - **Strict JSON schemas.** Output schemas list every property in `required`
   with `additionalProperties: false`. Adding a field means updating schema,
   prompt and contract together (`docs/RECIPES.md`).

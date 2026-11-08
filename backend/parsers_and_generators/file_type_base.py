@@ -18,24 +18,20 @@ def build_output_tag(metadata: Optional[dict]) -> str:
 
 class FileType(ABC):
     res_path: Path
-    output_dir: Path
+    output_dir: Optional[Path]
     context: Dict[str, str]
     dest_dir: Path
 
     def __init__(self, res_path: Union[str, PathLike], output_dir: Optional[Union[str, PathLike]] = None):
         self.res_path = Path(res_path)
-        self.output_dir = Path(output_dir)
-           
-        if self.output_dir is not None:
-            self.dest_dir = self.output_dir
-        else:
-            self.dest_dir = (self.res_path).parent     
+        # Path(None) raises, so convert only when given; without an output_dir,
+        # outputs go next to the template.
+        self.output_dir = Path(output_dir) if output_dir is not None else None
+        self.dest_dir = self.output_dir if self.output_dir is not None else self.res_path.parent
         try:
             self.dest_dir.mkdir(parents=True, exist_ok=True)
         except Exception as e:
             print(f"destination folder dne: {e}")
-        else:
-            pass
 
     def _build_output_path(self, metadata: Optional[dict], *, strip_last_suffix: bool = False) -> Path:
         """Compute the destination path for a rendered output.

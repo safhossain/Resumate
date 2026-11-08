@@ -19,6 +19,7 @@ const pipeline = usePipelineStore()
     <textarea
       v-model="pipeline.acc"
       placeholder="Optional extra context for the LLM…"
+      @blur="pipeline.flushSessionText()"
       class="min-h-[120px] max-h-[400px] resize-y bg-gray-800/60 border border-gray-700 rounded-lg p-3 text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:ring-1 focus:ring-blue-500"
     />
 
@@ -27,7 +28,7 @@ const pipeline = usePipelineStore()
     <textarea
       v-model="pipeline.additionalInstructions"
       placeholder="Optional. Saved with this session. Sent with every LLM call, including retries."
-      @blur="pipeline.flushAdditionalInstructions()"
+      @blur="pipeline.flushSessionText()"
       class="min-h-[100px] max-h-[320px] resize-y bg-gray-800/60 border border-gray-700 rounded-lg p-3 text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:ring-1 focus:ring-blue-500"
     />
 

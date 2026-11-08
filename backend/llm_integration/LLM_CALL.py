@@ -2,6 +2,9 @@
 All provider calls are delegated to the AI_API library.
 """
 
+import json
+from enum import Enum
+
 from .AI_API.api_scripts.contracts import LLM_I, LLM_O, get_mod_deg_str, get_LLM_I_str, get_LLM_O_str
 from .AI_API.api_scripts.api_gateway import ask_json, ask, MODELS
 from .mod_deg_examples import MOD_DEG_GUIDE_SECTION
@@ -22,6 +25,20 @@ def _resolve_model(model: str | None) -> str:
     if selected not in MODELS:
         raise ValueError(f"Unknown model: {selected!r}. Available: {list(MODELS)}")
     return selected
+
+def _json_default(value):
+    """``json.dumps`` fallback: enums (MOD_DEG) by value, anything else as text."""
+    if isinstance(value, Enum):
+        return value.value
+    return str(value)
+
+
+def payload_json(payload) -> str:
+    """Serialize an LLM payload as the user prompt: real JSON, not a Python
+    ``repr`` (the system prompts describe the input as a JSON object).
+    Non-ASCII text (curly quotes, accents) is kept as-is."""
+    return json.dumps(payload, ensure_ascii=False, default=_json_default)
+
 
 # JSON schema for the structured response
 # Built dynamically so that Claude/OpenAI strict-schema validators get an
@@ -544,7 +561,7 @@ def CALL(
         system = system + _format_baseline_metrics(baseline_fields)
     return ask_json(
         selected,
-        append_user_instructions(str(payload), additional_instructions, final_instructions),
+        append_user_instructions(payload_json(payload), additional_instructions, final_instructions),
         schema,
         system=system,
     )
@@ -584,7 +601,7 @@ def _call_retry(
     )
     return ask_json(
         selected,
-        append_user_instructions(str(payload), additional_instructions, final_instructions),
+        append_user_instructions(payload_json(payload), additional_instructions, final_instructions),
         schema,
         system=system,
     )
@@ -728,6 +745,6 @@ def CALL_RAW(
     selected = _resolve_model(model)
     return ask(
         selected,
-        append_user_instructions(str(payload), additional_instructions, final_instructions),
+        append_user_instructions(payload_json(payload), additional_instructions, final_instructions),
         system=SYSTEM_PROMPT,
     )

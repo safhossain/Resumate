@@ -30,9 +30,10 @@ def get_session(session_id: str):
         raise HTTPException(404, "Session not found")
 
     # Backfill hazard detection on sessions created before it existed.
-    from .upload import ensure_hazard_fields
+    from .upload import ensure_hazard_fields, ensure_hidden_text_fields
 
     data = ensure_hazard_fields(session_id, data)
+    data = ensure_hidden_text_fields(session_id, data)
 
     return SessionDetail(
         session_id=data["session_id"],
@@ -53,6 +54,7 @@ def get_session(session_id: str):
         additional_instructions=data.get("additional_instructions", ""),
         jinja_hazards=[JinjaHazard(**h) for h in data.get("jinja_hazards", [])],
         hidden_hazard_count=data.get("hidden_hazard_count", 0),
+        hidden_text_parts=data.get("hidden_text_parts", []),
         cover_letter=(
             CoverLetterInfo(**data["cover_letter"]) if data.get("cover_letter") else None
         ),

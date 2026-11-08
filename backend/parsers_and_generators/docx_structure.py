@@ -20,6 +20,15 @@ footers, and text boxes. Their text stays out of raw_text; pre-existing
 template markers there are still counted by the upload hazard scan as
 "hidden".
 
+Privacy: the text sent to the LLM for a docx is built from this same walk
+(``visible_text``), so it holds exactly what the viewer shows and the user can
+mark. Header/footer/text-box text is never sent; it stays in the file and is
+rendered locally, untouched. ``hidden_text_parts`` reports which of those
+regions hold text so the UI can say so.
+
+Lives in ``parsers_and_generators`` (not ``api``) because the format handler
+``DOCXf`` uses it as well as the webapp.
+
 End goal (see current-context.mdc → LLM table-edit commands): this mapping is
 the foundation for letting the LLM recommend row additions/removals that get
 applied back to the docx.
@@ -27,6 +36,8 @@ applied back to the docx.
 
 from __future__ import annotations
 
+import re
+import zipfile
 from typing import Iterator
 
 from docx.table import Table, _Cell
@@ -74,3 +85,51 @@ def iter_document_paragraphs(doc) -> Iterator[Paragraph]:
         elif isinstance(block, Table):
             for _ri, _ci, cell in iter_unique_cells(block):
                 yield from cell.paragraphs
+
+
+def visible_text(doc_or_path) -> str:
+    """The docx text the user can see and mark: body + table-cell paragraphs.
+
+    Equal to the v2 ``raw_text`` built at upload (for the original file), and
+    to the tokenized version of it (for a generated template). This, not
+    ``docx2txt``, is what gets sent to the LLM.
+    """
+    from docx import Document
+
+    doc = Document(str(doc_or_path)) if not hasattr(doc_or_path, "iter_inner_content") else doc_or_path
+    return "\n".join(p.text for p in iter_document_paragraphs(doc))
+
+
+_W_T_RE = re.compile(r"<w:t(?:\s[^>]*)?>([^<]*)</w:t>")
+_TXBX_RE = re.compile(r"<w:txbxContent\b.*?</w:txbxContent>", re.S)
+
+
+def _has_text(xml: str) -> bool:
+    return any(t.strip() for t in _W_T_RE.findall(xml))
+
+
+def hidden_text_parts(path) -> list[str]:
+    """Regions of a docx that hold text the viewer doesn't show.
+
+    Returns a subset of ``["header", "footer", "text box"]`` in that order.
+    That text is kept in the output but never sent to the LLM.
+    """
+    found: list[str] = []
+    try:
+        with zipfile.ZipFile(str(path)) as z:
+            names = z.namelist()
+
+            def read(name: str) -> str:
+                return z.read(name).decode("utf-8", errors="replace")
+
+            if any(re.fullmatch(r"word/header\d*\.xml", n) and _has_text(read(n)) for n in names):
+                found.append("header")
+            if any(re.fullmatch(r"word/footer\d*\.xml", n) and _has_text(read(n)) for n in names):
+                found.append("footer")
+            if "word/document.xml" in names and any(
+                _has_text(m.group(0)) for m in _TXBX_RE.finditer(read("word/document.xml"))
+            ):
+                found.append("text box")
+    except (zipfile.BadZipFile, KeyError, OSError):
+        return []
+    return found

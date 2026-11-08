@@ -44,7 +44,7 @@ const disabledReason = computed(() => {
 
 /** Return to the initial no-session view (does not delete saved sessions on disk). */
 async function goHome() {
-  await pipeline.flushAdditionalInstructions()
+  await pipeline.flushSessionText()
   pipeline.reset()
   session.reset()
 }

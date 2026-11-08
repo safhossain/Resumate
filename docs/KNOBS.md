@@ -275,8 +275,14 @@ Seconds allowed for `soffice --headless --convert-to pdf` when counting docx
 pages. On timeout, page info is skipped (no retry happens).
 
 ### render.pdflatex
-pdflatex command and flags used for every `.tex` render (CLI, webapp, and the
-upload preview). It has no timeout, so a hung pdflatex blocks the request.
+pdflatex flags (`PDFLATEX_FLAGS`) and per-compile timeout (`PDFLATEX_TIMEOUT_S`,
+120 s) used for every `.tex` render (CLI, webapp, and the upload preview) in
+`tex_to_pdf.py`. On timeout the whole process tree is killed (MiKTeX's
+`pdflatex.exe` is a launcher with a child engine). On failure the raised error
+carries the `file.tex:N:` / `! ...` lines from the `.log` (up to 3), which the
+webapp shows in `render_error`.
+- **Verify:** compile a `.tex` with an undefined command and check the error
+  names the line; a document with `\def\x{\x}\x` should stop at the timeout.
 
 ## Templates and formats
 
@@ -383,8 +389,9 @@ panel, in pixels.
 
 ### ui.autosave.debounce
 Delay after the last keystroke before ACC and Additional Instructions are
-saved to the session. Pending Additional Instructions are also flushed on
-session switch and on page hide.
+saved to the session. Both are also flushed on blur, before any session
+switch or Home, and on page hide; each edit is saved to the session it was
+typed in (`sessionTextSaver` in `stores/pipeline.ts`).
 
 ### ui.toast.durations
 Default flash-toast duration in `flash.ts`.

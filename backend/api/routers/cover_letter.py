@@ -59,7 +59,13 @@ from .tailor import (
     snapshot_template,
     start_snapshot_run,
 )
-from .upload import _count_hidden_hazards, _process_docx, _process_lines, find_jinja_hazards
+from .upload import (
+    _count_hidden_hazards,
+    _process_docx,
+    _process_lines,
+    find_jinja_hazards,
+    hidden_text_parts_for,
+)
 
 router = APIRouter()
 
@@ -134,6 +140,7 @@ def upload_cover_letter(session_id: str = Form(...), file: UploadFile = File(...
         "outputs": [],
         "jinja_hazards": jinja_hazards,
         "hidden_hazard_count": hidden_hazard_count,
+        "hidden_text_parts": hidden_text_parts_for(original_path, file_format),
         "tex_pdf_url": tex_pdf_url,
         "stale": False,
         "docx_structure": "v2",

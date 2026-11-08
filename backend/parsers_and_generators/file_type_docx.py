@@ -2,7 +2,7 @@ from docxtpl import DocxTemplate
 from docx import Document
 from typing import Dict, Optional
 from pathlib import Path
-import docx2txt
+from .docx_structure import visible_text
 import shutil
 
 from .file_type_base import FileType
@@ -45,7 +45,10 @@ def _remove_sentinel_paragraphs(docx_path: Path) -> int:
 
 class DOCXf(FileType):
     def get_resume_str(self) -> str:
-        return docx2txt.process(self.res_path)
+        # Body + table cells only: exactly what the webapp viewer shows and
+        # the user can mark. Header/footer/text-box text (which docx2txt
+        # would include) is never sent to the LLM; it stays in the file.
+        return visible_text(self.res_path)
 
     def post_llm_process(self, context: Dict[str, str], metadata: Optional[dict] = None) -> Path:
         self.context = escape_chars(context, "docx")

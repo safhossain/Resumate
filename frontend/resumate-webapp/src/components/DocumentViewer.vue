@@ -60,6 +60,13 @@ let dragState: {
 /** Suppress click/selection side-effects briefly after a drag ends. */
 let suppressInteractionUntil = 0
 
+/** "header", "header and footer", "header, footer and text box". */
+const hiddenPartsLabel = computed(() => {
+  const parts = session.activeHiddenTextParts
+  if (parts.length <= 1) return parts[0] ?? ''
+  return `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`
+})
+
 // KNOB-MIRROR ui.highlight.colors: resize-handle colors repeat the highlight colors
 const handleColor = computed(() =>
   resizeHandles.value?.type === 'sensitive' ? 'rgb(245, 158, 11)' : 'rgb(59, 130, 246)',
@@ -953,6 +960,23 @@ watch(
           found in regions this viewer doesn't display (e.g. headers, footers, or text boxes).
         </p>
       </div>
+    </div>
+
+    <!-- docx header/footer/text-box text: not shown, not markable, never sent to the LLM -->
+    <div
+      v-if="session.hasSession && session.activeHiddenTextParts.length"
+      class="mx-4 mt-3 rounded-lg border border-gray-700/70 bg-gray-900/80 px-4 py-2 flex items-start gap-2.5"
+      role="note"
+    >
+      <span
+        class="flex-shrink-0 w-4 h-4 mt-0.5 rounded-full border border-gray-500/70 text-gray-300 flex items-center justify-center text-[9px] font-semibold font-sans"
+        aria-hidden="true"
+      >i</span>
+      <p class="text-[11px] leading-relaxed text-gray-400">
+        This document also has text in its <b class="text-gray-300">{{ hiddenPartsLabel }}</b>,
+        which isn't shown here and can't be marked. It stays in your output exactly as it is
+        and is <b class="text-gray-300">never sent to the LLM</b>.
+      </p>
     </div>
 
     <!-- empty state -->
