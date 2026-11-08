@@ -19,6 +19,11 @@ Python core shared by the CLI and the webapp API. Start with the root
   (`api/runs.py`); session state is read and written only through
   `api/session_store.py`.
 
+`GET /api/sessions` lists starred sessions first, preserving the existing
+order within each group. `PATCH /api/sessions/{session_id}/starred` saves the
+boolean `starred` flag without changing `updated_at`. Older sessions default
+to unstarred.
+
 ## Pipeline
 
 ```
