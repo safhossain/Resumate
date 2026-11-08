@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { usePipelineStore } from '../stores/pipeline'
+import SaveIndicator from './SaveIndicator.vue'
 
 const pipeline = usePipelineStore()
 </script>
@@ -15,8 +16,12 @@ const pipeline = usePipelineStore()
     />
 
     <!-- ACC -->
-    <label class="text-xs text-gray-500 mt-3 mb-1 uppercase tracking-wider">Additional Context (ACC)</label>
+    <div class="flex items-center gap-2 mt-3 mb-1">
+      <label for="additional-context" class="text-xs text-gray-500 uppercase tracking-wider">Additional Context (ACC)</label>
+      <SaveIndicator :state="pipeline.accSaveState" />
+    </div>
     <textarea
+      id="additional-context"
       v-model="pipeline.acc"
       placeholder="Optional extra context for the LLM…"
       @blur="pipeline.flushSessionText()"
@@ -24,8 +29,12 @@ const pipeline = usePipelineStore()
     />
 
     <!-- additional instructions (saved on the session, like ACC) -->
-    <label class="text-xs text-gray-500 mt-3 mb-1 uppercase tracking-wider">Additional Instructions</label>
+    <div class="flex items-center gap-2 mt-3 mb-1">
+      <label for="additional-instructions" class="text-xs text-gray-500 uppercase tracking-wider">Additional Instructions</label>
+      <SaveIndicator :state="pipeline.additionalInstructionsSaveState" />
+    </div>
     <textarea
+      id="additional-instructions"
       v-model="pipeline.additionalInstructions"
       placeholder="Optional. Saved with this session. Sent with every resume LLM call, including page-fit retries. Cover letters have their own box."
       @blur="pipeline.flushSessionText()"

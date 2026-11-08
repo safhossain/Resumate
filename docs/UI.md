@@ -75,6 +75,10 @@ uploaded; `CoverLetterPanel` also has "View & mark placeholders".
   sent to cover letters.
 - ACC and instruction boxes autosave after a pause and flush on blur, before
   runs and before navigation.
+- ACC and Additional Instructions show a subtle three-dot wave beside their
+  labels while edits are queued or saving. The dots disappear after the save
+  is acknowledged; a failed save shows a small `!` with a retry hint on hover.
+  Reduced-motion preferences use still dots.
 
 ## Cover letter panel (`CoverLetterPanel`)
 

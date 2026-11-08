@@ -192,7 +192,18 @@ export const usePipelineStore = defineStore('pipeline', () => {
     beacon: (sessionId: string, value: string) => { url: string; body: unknown },
   ) {
     let timer: ReturnType<typeof setTimeout> | null = null
-    let pending: { sessionId: string; value: string } | null = null
+    type PendingText = { sessionId: string; value: string; failed?: boolean }
+    const pending = ref<PendingText | null>(null)
+    const inFlight = ref(new Map<string, number>())
+    // Include the debounce window, and keep each document session's requests
+    // separate so a late response cannot clear another session's indicator.
+    const state = computed(() => {
+      const sid = useSessionStore().sessionId
+      if (!sid) return 'idle'
+      if (inFlight.value.get(sid)) return 'saving'
+      if (pending.value?.sessionId !== sid) return 'idle'
+      return pending.value.failed ? 'error' : 'saving'
+    })
     /** Bumped by replace(). One watch flush consumes every bump, so a
      * programmatic replace cannot swallow the next edit. */
     let applyGen = 0
@@ -205,7 +216,7 @@ export const usePipelineStore = defineStore('pipeline', () => {
       }
       const sessionId = useSessionStore().sessionId
       if (!sessionId) return
-      pending = { sessionId, value }
+      pending.value = { sessionId, value }
       if (timer) clearTimeout(timer)
       timer = setTimeout(() => { void flush() }, SAVE_DEBOUNCE_MS)
     })
@@ -216,30 +227,42 @@ export const usePipelineStore = defineStore('pipeline', () => {
         clearTimeout(timer)
         timer = null
       }
-      const p = pending
-      pending = null
+      const p = pending.value
+      pending.value = null
       if (!p) return
+      await persist(p, () => save(p.sessionId, p.value))
+    }
+
+    async function persist(p: PendingText, send: () => Promise<unknown>) {
+      inFlight.value.set(p.sessionId, (inFlight.value.get(p.sessionId) ?? 0) + 1)
       try {
-        await save(p.sessionId, p.value)
+        await send()
       } catch (err) {
-        if (!pending) pending = p
+        if (!pending.value) pending.value = { ...p, failed: true }
         console.error(`Could not save ${label}`, err)
+      } finally {
+        const remaining = (inFlight.value.get(p.sessionId) ?? 1) - 1
+        if (remaining) inFlight.value.set(p.sessionId, remaining)
+        else inFlight.value.delete(p.sessionId)
       }
     }
 
     function flushOnPageHide() {
-      const p = pending
+      const p = pending.value
       if (!p) return
       if (timer) clearTimeout(timer)
       timer = null
-      pending = null
+      pending.value = null
       const { url, body } = beacon(p.sessionId, p.value)
-      fetch(url, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        keepalive: true,
-      }).catch(() => { /* page is going away */ })
+      void persist(p, async () => {
+        const response = await fetch(url, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          keepalive: true,
+        })
+        if (!response.ok) throw new Error(`Save failed (${response.status})`)
+      })
     }
 
     function replace(value: string) {
@@ -248,7 +271,7 @@ export const usePipelineStore = defineStore('pipeline', () => {
       source.value = value
     }
 
-    return { flush, flushOnPageHide, replace }
+    return { flush, flushOnPageHide, replace, state }
   }
 
   const accSaver = sessionTextSaver(acc, 'ACC', apiUpdateAcc, (sid, value) => ({
@@ -703,7 +726,9 @@ export const usePipelineStore = defineStore('pipeline', () => {
     pages,
     jobPosting,
     acc,
+    accSaveState: accSaver.state,
     additionalInstructions,
+    additionalInstructionsSaveState: instructionsSaver.state,
     finalInstructions,
     replaceAcc,
     replaceAdditionalInstructions,
