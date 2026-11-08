@@ -1,0 +1,312 @@
+# Architecture
+
+How Resumate is built: the shared core, the LLM pipelines, the webapp API
+and frontend, and the contracts that hold them together. For setup see
+`README.md`; for agent rules and invariants see `AGENTS.md`; for page
+fitting see `docs/PAGE_FITTING.md`; for UI behavior see `docs/UI.md`; for
+known issues and to-dos see `docs/STATUS.md`.
+
+## Goal and design decisions
+
+Resumate tailors a resume (and optionally a cover letter) to a job posting
+with an LLM while keeping the user's own template.
+
+- **Placeholder-based editing.** Only placeholder values change; everything
+  else in the template is read-only. The LLM sees the whole resume with each
+  placeholder as a token.
+- **Sensitive data stays local.** Sensitive placeholders (CLI:
+  `sensitive_fields.json`) become tokens in the generated template and are
+  filled in at render time. The ACC and the cover-letter voice guide are
+  scanned and known sensitive values replaced with `[KEY]` markers before any
+  LLM call (`backend/sensitive_scan.py`).
+- **ACC (Additional Candidate Context).** Free text about the candidate, sent
+  in full (not summarized) to the first resume call and the cover-letter call.
+- **Rewrite controls.** `mod_deg` (5 levels) sets how far wording may move;
+  `faux` allows plausible additions. `mod_deg_examples.py` anchors the levels
+  with a rubric and examples (only the call's level +/- 1 is sent).
+- **Formats.** `.docx` (docxtpl), `.tex.j2` (Jinja2 + pdflatex) and `.txt.j2`
+  (Jinja2) through the `FileType` ABC (`file_type_base.py`:
+  `get_resume_str()`, `post_llm_process(context, metadata) -> Path`). PDF
+  input is a stub. TXT has no page-limit processing.
+- **Multi-provider LLM** through `AI_API/api_scripts/api_gateway.py`.
+- **Separation of duties.** Writing calls do the content work; page-fit
+  calls only fit the measured page (`docs/PAGE_FITTING.md`).
+
+## Repo layout
+
+```
+backend/
+  main.py                    CLI entry point
+  pipeline.py                shared helpers: build_context, build_run_meta,
+                             page_info_for, analyze_for, PAGE_LIMIT_HANDLERS,
+                             CLI retry-wrapper selection
+  constants.py               REMOVE_SENTINEL, TEMPLATE_MAP
+  sensitive_scan.py          scrub_acc / redact ([KEY] markers)
+  test_all_models.py         real pipeline across models x formats
+  page_metrics.py, pdf_dump.py   layout debugging tools
+  llm_integration/
+    LLM_CALL.py              resume calls: CALL, RETRY, KEYWORD_REPAIR,
+                             CALL_RETRY* (CLI wrappers), EFFORT, DEFAULT_MODEL
+    COVER_LETTER_CALL.py     CL_CALL_TEMPLATE, CL_CALL_FREEFORM, CL_RETRY,
+                             CL_REPAIR, voice-guide loading
+    POSTING_CALL.py          job-posting declutter
+    output_checks.py         typography fix, key-word coverage, CL strip list
+    mod_deg_examples.py      mod_deg rubric + examples (brace-free)
+    cover_letter_voice_default.md   generic voice guide
+    AI_API/api_scripts/      api_gateway.py (MODELS, providers, ask/ask_json),
+                             contracts.py (LLM_I, LLM_O, RETRY_O, MOD_DEG)
+  parsers_and_generators/    file-type handlers, jinja2_render, tex_to_pdf,
+                             escaping, page_count_docx, page_info,
+                             visual_lines (MBP), resume_entries (removal
+                             policy), brace_utils, docx_structure
+  api/                       FastAPI webapp (below)
+  sessions/                  per-session state (gitignored)
+frontend/resumate-webapp/    Vue 3 + Pinia + Tailwind
+scripts/                     knobs.py and focused regression checks
+prototyping/                 experiments only
+```
+
+Gitignored personal data: `backend/sessions/`, `backend/outputs/`,
+`backend/templates/`, `backend/resources/` (ACC, personal voice guide),
+`backend/fields*.json`, `backend/sensitive_fields.json`, `.env`.
+
+## LLM gateway (`api_gateway.py`)
+
+- `MODELS` maps a key to `{provider, model_id, tier[, thinking]}`. Tiers
+  (`high` / `medium` / `light`) are relative price labels within a provider,
+  shown in the webapp dropdowns as `key (tier)`. Current catalog: see the
+  table in `README.md`.
+- Provider SDKs (`anthropic`, `openai`, `google.genai`) are imported inside
+  handlers only; module-level imports tripled cold start.
+- Claude: Messages API with JSON schema in `output_config.format`.
+  `CLAUDE_MAX_TOKENS = 16_000` covers thinking plus text; a reply that hits
+  `max_tokens` with no text is retried once at double the budget. Models
+  flagged `thinking: "adaptive"` (Opus 5, Sonnet 5, Haiku 5.5) get the call's
+  effort (`EFFORT` in `LLM_CALL.py`; fallback `CLAUDE_ADAPTIVE_EFFORT`).
+  Never send `thinking: disabled`. Haiku 4.5 gets no thinking/effort keys.
+- OpenAI and xAI: Responses API with `store=False` and strict JSON schema.
+  Kimi k2.6: Chat Completions. Gemini and DeepSeek: their own handlers.
+  DeepSeek has no schema mode, so the schema goes in the prompt.
+- `ask(model, prompt, system, effort)` / `ask_json(..., schema, ...)` are
+  the only entry points. Effort is passed per call through a context
+  variable, so handlers keep fixed signatures.
+
+## Resume pipeline
+
+```
+posting -> declutter (retry model; cached per raw posting; raw on failure)
+{full_resume, placeholders, mod_deg, faux, job_posting, redacted ACC, removal_policy}
+  -> CALL: all content work, soft one-line page target
+  -> {placeholders, key_words_identified, changes_summary}
+  -> local guards (typography, removals) -> render -> page check
+  -> over target: RETRY page-fit edits (see docs/PAGE_FITTING.md)
+  -> optional KEYWORD_REPAIR when an edit fits but dropped key words
+```
+
+- **Declutter** (`POSTING_CALL.py`): removes pay, benefits, EEO and
+  accommodation text, privacy notices and application boilerplate, copying the
+  rest verbatim, and extracts company and role. No ranking or key-word work.
+  Skipped for short postings; a result under a minimum share of the raw text
+  is rejected. The webapp reuses an earlier output's result for the same raw
+  posting (`declutter_status: "cached"`). CLI: not yet.
+- **First call** (`CALL`): the system prompt is built per call
+  (`build_system_prompt`) from plain strings with `@@NAME@@` slots, plus the
+  LaTeX addendum for `.tex` and a soft page-target paragraph for paged
+  formats. The user prompt is the payload as JSON (`payload_json`). Output
+  schema: every placeholder key, `key_words_identified` (8-20 posting terms,
+  most important first) and `changes_summary`. `changes_made` is no longer
+  produced; older outputs still carry it and the UI shows it as legacy text.
+- **Page-fit edits** (`RETRY`): no ACC, no posting. They get the resume
+  skeleton, current editable values, locked values (`_role` / `_url` keys),
+  target (role at company), the first call's summary, the key words to keep,
+  the removal policy and the rendered layout analysis. They return
+  `{key, value}` edits (keys from an enum) merged locally.
+- **Key-word repair** (`KEYWORD_REPAIR`): puts back key words an edit
+  trimmed away; any edit longer than the current value is dropped; cannot
+  delete; kept only if the re-render still fits.
+- **Local checks** (`output_checks.py`): long dashes and emojis fixed unless
+  the user's original value used them; key-word coverage reported
+  (`keywords_missing`).
+- **Models**: resume model for `CALL`; retry model for declutter, page-fit
+  edits and key-word repair (defaults to the resume model).
+- **Instructions**: Additional Instructions (saved on the session) and Final
+  Instructions (this run only, appended last, wins on conflict) go to every
+  resume call, retries included. Not to cover letters.
+
+## Cover-letter pipeline (webapp)
+
+- Inputs: the masked tailored resume (sensitive tokens as `[KEY]`), the
+  posting the resume call saw (decluttered when available), target, the
+  resume output's ACC and key words (context only), `faux`, and the letter's
+  own `cl_instructions`. `mod_deg` does not apply.
+- **Voice guide**: `backend/resources/cover_letter_voice.md` (personal,
+  gitignored) or `backend/llm_integration/cover_letter_voice_default.md`
+  (generic). Read on every call, redacted with both documents' sensitive
+  values, appended last to the system prompt. `GET /cover-letter/voice-guide`
+  tells the UI which one is in use.
+- **Template mode** (uploaded docx/tex/txt with placeholders): the model
+  writes placeholder values. A docx table whose contiguous data rows are all
+  single tailor-placeholder cells is a **requirement table**
+  (`table_actions.find_list_tables`): the model returns a free-length row list
+  (`tables.T<i>`); the renderer fills the existing rows, clones the last row's
+  formatting for extra rows, deletes surplus rows, or removes the table when
+  the list is empty. Other docx tables keep the guarded table-action protocol
+  (`add_row` / `delete_row` with a safety echo / `edit_cell`, never on
+  placeholder cells), validated once and re-applied to every render of the run.
+- **Freeform mode** (no upload): a plain-text letter with `[KEY]` markers for
+  personal details, substituted locally. No pages, no retries.
+- **Strip-list repair**: dollar amounts, percentages, headcounts, rankings,
+  "exactly" framing and requisition numbers trigger one `CL_REPAIR` call
+  (`checks` notes in the response).
+- **Page-fit edits** (docx/tex only): up to two automatic `CL_RETRY` calls on
+  the CL retry model, with the current letter, values, requirement rows and
+  layout; they return edits plus replacement row lists. No ACC or posting.
+- **Models**: CL model (default: the resume output's model) and CL retry
+  model (default: the CL model).
+- Effort: CL writing `high`; retries and repairs `low`.
+
+## Webapp backend (`backend/api/`)
+
+- `main.py`: app, routers under `/api`, static session artifacts,
+  `GET /api/health`.
+- `models.py`: Pydantic request/response models.
+- `session_store.py`: all `session.json` I/O. Per-session re-entrant lock
+  around load-modify-save; atomic writes (temp file + `os.replace`). CRUD
+  takes `doc: "resume" | "cover_letter"`. Placeholder dict order is the UI
+  list order.
+- `runs.py`: background runs (below).
+- `table_actions.py`: table state, action validation/application, and
+  requirement-table detection/rendering.
+- `reserved_placeholders.py`: reserved keys (e.g. `date_0`) forced sensitive
+  and filled with today's date in the browser's timezone.
+- `preview.py`: `render_preview_html`.
+
+Routes (all under `/api`):
+
+| Router | Routes |
+|---|---|
+| upload | `POST /upload` |
+| placeholders | `POST /placeholder`; `PATCH /placeholder/{sid}/reorder`; `PATCH /placeholder/{sid}/{key}/resize`, `/rename`, `/type`, `/value`; `DELETE /placeholder/{sid}/{key}` (all take `?doc=`) |
+| tailor | `POST /generate-template`; `POST /tailor`, `POST /retry` (202 runs); `GET /models` |
+| cover_letter | `POST /cover-letter/upload`; `DELETE /cover-letter/{sid}`; `GET /cover-letter/voice-guide`; `POST /cover-letter/generate` (202 run) |
+| sessions | `GET /sessions`, `GET /sessions/{sid}`; `POST /sessions/{sid}/save`; `PATCH /sessions/{sid}/starred`, `/acc`, `/additional-instructions`, `/cl-instructions`, `/model-prefs`; `DELETE /sessions/{sid}`, `/sessions/all` |
+| output | `GET /output/{sid}/{oid}/preview`, `/download`, `/download/stage/{stage}`, `/download/stage/{stage}/tex` |
+| runs | `GET /runs/{rid}`; `POST /runs/{rid}/cancel`; `GET /sessions/{sid}/active-run` |
+
+Session fields added by the rework (all default safely for old sessions):
+`cl_instructions`, `model_prefs` (`{resume, resume_retry, cl, cl_retry}`,
+`""` = default / same as init), placeholder `value` for sensitive values.
+Resume outputs add `retry_model`, `keywords`, `posting_clean`,
+`posting_company`, `posting_role`, `declutter_status`; cover-letter outputs
+add `model`, `retry_model`, `voice_guide`, `checks`, `table_rows`.
+
+Route style: anything touching disk or a subprocess is plain `def` (runs on
+FastAPI's threadpool); only `/health` and `/models` are `async def`. An
+`async def` route doing blocking work freezes every request.
+
+Errors: LLM/provider failures become a failed run with `error_code` 502 and
+`LLM call failed: ...` (`_llm_or_502`). A retry render failure is 500. A TeX
+render failure after a successful first call is a partial success with
+`render_error`, a red banner in the preview (with "Likely" brace culprits
+from `brace_utils.format_brace_culprit_report`) and diffs still returned.
+
+## Background runs (`backend/api/runs.py`)
+
+`/tailor`, `/retry` and `/cover-letter/generate` return 202 `{run_id}`; the
+UI polls `GET /runs/{id}`.
+
+- **Start**: validate fast (4xx immediately), load the session (that dict is
+  the snapshot), `start_snapshot_run`: `ensure_idle` -> new `run_id` ->
+  `prepare(workdir)` (template snapshot into `sessions/<id>/runs/<run_id>/`)
+  -> daemon thread. Request fields are captured at the click.
+- **Limits**: one active run per session (409); `MAX_LIVE_RUNS` threads in
+  total (429).
+- **Lifecycle**: `running` -> `committing` -> `succeeded` | `failed`, or
+  `running` -> `cancelled`.
+- **Checkpoints**: `ctx.checkpoint("stage")` between slow steps; its label is
+  what the UI shows. Pass `llm=True` right before an LLM call so a cancelled
+  run can report ignored replies.
+- **Commit gate**: `ctx.commit(persist)` is the only session write; it
+  raises `RunCancelled` if cancelled. Outputs live in the run folder.
+- **Cancel**: frees the session at once; the thread exits at its next
+  checkpoint and its folder is deleted. `RunCancelled` is a `BaseException`,
+  so `except Exception` never swallows it. Threads are never killed.
+- Output records carry `run_id`, `run_dir`, `template_path`,
+  `placeholders_snapshot`; retries and cover letters use those, not the live
+  session. Run state is in memory: an API restart (including `--reload`)
+  loses in-flight runs and the UI reports the run as lost.
+
+## Output diffs
+
+Per-placeholder +/- hunks (`FieldDiff {key, old, new, change_type}`) for each
+stage of `original -> initial -> auto_retry -> manual_retry(s)`
+(`StageDiff {stage, label, stage_index, vs_original, vs_previous,
+previous_label}`). Outputs store `base_fields` and the cumulative `stages`
+list; `/retry` extends the previous output's chain. Diffs are returned on
+`render_error` paths too. Cover letters use the same machinery (template
+mode; requirement-table cells diff under their original cell keys, extra rows
+as `T<i>_row<n>_col<m>`); freeform letters have no diffs. Helpers:
+`_diff_fields`, `_build_stage_diffs` in `routers/tailor.py`.
+
+## Webapp frontend (`frontend/resumate-webapp/src/`)
+
+- `api/client.ts`: typed fetch client; `waitForApi()` polls `/api/health`
+  (up to 120 s) before the first loads.
+- `stores/session.ts`: session, placeholders, two-document `activeDoc`;
+  `bootstrap()` (health, models, sessions, voice-guide status). Sensitive
+  value edits are saved (ordered, awaited before runs, navigation and
+  placeholder changes).
+- `stores/pipeline.ts`: settings, the four model pickers (saved per session),
+  instruction boxes with debounced saving, `activeRun` start/poll/cancel,
+  latest outputs.
+- `components/`: `TopBar`, `SessionPanel`, `CoverLetterPanel`,
+  `PlaceholderList`, `JobPostingPanel`, `DocumentViewer`, `OutputPanel`,
+  `FlashToast`. Behavior: `docs/UI.md`.
+- Output state is in memory: opening a saved session does not restore its
+  earlier outputs (files stay on disk).
+
+## Offset-mapping contract (read before touching highlighting)
+
+All formats render the same DOM: one
+`<div data-element-id data-offset class="resume-element ...">` per element,
+inner text through one escaper (`\t` -> `<span class="docx-tab">`, `\n` ->
+`<br>`). Docx adds cosmetic classes only. Placeholders store
+`start_offset` / `end_offset` into `raw_text`, and
+`selected_text = raw_text[start:end]` is the source of truth. The frontend's
+`charOffsetInElement` walks text nodes (`<br>` = 1 char) and
+`buildHighlightedContent` mirrors the backend escaper. Never inject DOM
+children into highlight spans in offset-sensitive UI.
+
+Docx tables (`docx_structure: "v2"`) walk body paragraphs and table cells in
+document order (`iter_document_paragraphs`); older sessions use body
+paragraphs only. Header, footer and text-box text is never shown, marked or
+sent to the LLM (`hidden_text_parts`). Hyperlinked runs are flattened so
+offsets line up and links survive templating. `_verify_no_sensitive_leak`
+aborts when sensitive text survives in the generated template.
+
+## Template delimiters
+
+`.tex.j2` uses `((( key )))` for variables, `{%% %%}` for blocks and
+`{## ##}` for comments, because Jinja's defaults clash with LaTeX braces,
+`{#1}` macro parameters and `{%`. Docx and `.txt.j2` use the standard
+`{{ }}`, `{% %}`, `{# #}`. Six files must agree (knob `delimiters`). The
+webapp replaces a marked `.tex` span with `((( key )))` exactly. Uploaded
+documents that already contain delimiter sequences are flagged as Jinja
+hazards and generation is blocked.
+
+Braces inside LLM-written `.tex` values can still unbalance the document; see
+`docs/STATUS.md` (known issue 1).
+
+## Encoding
+
+Open JSON and text with `encoding="utf-8"`; the Windows default cp1252 breaks
+on curly quotes and dashes. Binary formats (docx, PDF) stay binary.
+
+## Backward compatibility
+
+- No `cover_letter` -> null; no `docx_structure: "v2"` -> body-paragraph
+  offsets (re-upload for tables); missing hazard fields are backfilled on load.
+- Outputs without `template_path` / `placeholders_snapshot` (pre-runs) fall
+  back to the session template and live placeholders.
+- Outputs without `keywords` / `posting_clean` (pre-rework) retry with an
+  empty key-word list and no target line.

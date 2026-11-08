@@ -149,7 +149,7 @@ for recorded results and coverage limits.
 - **Offset contract.** Every format renders one
   `<div data-element-id data-offset class="resume-element">` per element.
   Placeholder offsets index into `raw_text`. Read the contract in
-  `.cursor/rules/webapp-architecture.mdc` before touching upload processing,
+  `docs/ARCHITECTURE.md` before touching upload processing,
   highlighting or template generation.
 - **Template delimiters.** `.tex.j2` uses `((( )))`, `{%% %%}`, `{## ##}`;
   docx and txt use `{{ }}`. Six files must agree (knob `delimiters`).
@@ -246,24 +246,21 @@ for recorded results and coverage limits.
 
 ## Deeper docs
 
-`.cursor/rules/*.mdc` hold detailed design notes (Cursor loads them
-automatically; other agents should open them when working in the area):
+Design notes live in `docs/` (tracked in git):
 
 | File | Read when touching |
 |---|---|
-| `.cursor/rules/project-goal.mdc` | anything; product goals and design decisions |
-| `.cursor/rules/current-context.mdc` | anything; what's done, known issues, to-dos, CLI flags |
-| `.cursor/rules/webapp-architecture.mdc` | API, sessions, cover letters, offset contract |
-| `.cursor/rules/webapp-gui-interactions.mdc` | highlight/resize/rename UX, panels |
-| `.cursor/rules/webapp-diffs.mdc` | per-stage diffs in the Output panel |
-| `.cursor/rules/page-limit-pagination.mdc` | `--pages`, retries, REMOVE_BULLETPOINT |
-| `.cursor/rules/mbp-detection.mdc` | visual-line / MBP layout analysis |
-| `.cursor/rules/latex-jinja2-delimiters.mdc` | tex templates, delimiters, brace balance |
-| `.cursor/rules/backend-python-encoding.mdc` | file I/O |
-| `.cursor/rules/placeholder-quote-adapter.mdc` | planned backtick-quote adapter |
+| `docs/ARCHITECTURE.md` | anything; goals, LLM pipelines, API routes, sessions, runs, diffs, offset contract, delimiters |
+| `docs/PAGE_FITTING.md` | `--pages`, page-fit retries, removal policy, REMOVE_BULLETPOINT, MBP layout analysis |
+| `docs/UI.md` | webapp panels, highlight/resize/rename UX, run buttons, Output panel |
+| `docs/STATUS.md` | known issues, decisions, to-dos, CLI flags |
+| `docs/KNOBS.md`, `docs/RECIPES.md` | settings and multi-file changes |
+| `docs/llm-pipeline-rework-validation.md` | what the pipeline rework was verified with |
 
-Feature plans live in `.cursor/plans/`.
+`.cursor/` (Cursor rules and feature plans) is excluded from git, so it exists
+only on the owner's machine. Treat `docs/` as the source of truth; if you use
+Cursor, keep the matching `.cursor/rules/*.mdc` file in step.
 
-**Keep docs current:** when behavior changes, update the matching rule file
-and `README.md` in the same change, and keep `docs/KNOBS.md` in step with the
-`KNOB` tags.
+**Keep docs current:** when behavior changes, update the matching `docs/`
+file and `README.md` in the same change, and keep `docs/KNOBS.md` in step with
+the `KNOB` tags.

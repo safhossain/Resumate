@@ -162,7 +162,7 @@ def _process_docx(file_path: Path) -> tuple[str, list[dict], str]:
     """v2 docx structure: body paragraphs AND table cells, in document order.
 
     Each offset-mapped element is one `<div data-element-id data-offset>` per
-    the offset contract (see webapp-architecture.mdc). Table cells are wrapped
+    the offset contract (see docs/ARCHITECTURE.md). Table cells are wrapped
     in a real `<table>` scaffold for display, but the scaffold itself carries
     no offsets — only the per-cell inner divs do, so highlighting/selection
     logic treats cells exactly like paragraphs. Offsets must match

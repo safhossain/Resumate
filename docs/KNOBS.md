@@ -60,9 +60,8 @@ fallbacks, and the webapp dropdown. The frontend reads it from `GET /models`
 (`default_model`), so there is no frontend copy.
 - **Must be** a key in `model.catalog`. `LLM_CALL.py` raises at import if not.
 - **Also update:** `README.md` (CLI default line, `DEFAULT_MODEL` note,
-  **default** marker in the models table), `.cursor/rules/current-context.mdc`
-  (Default model bullet + CLI flags table), `.cursor/rules/project-goal.mdc`,
-  and the "Default run" example comment in `backend/main.py`.
+  **default** marker in the models table), the CLI flags table in
+  `docs/STATUS.md`, and the "Default run" example comment in `backend/main.py`.
 - **Verify:** restart the API, then reload the page: the dropdown preselects
   it. A browser tab that already picked a model keeps it until reload.
 
@@ -74,9 +73,8 @@ CLI help and `backend/test_all_models.py` read it automatically.
   `openai_models.py`, `gemini.py`, `deepseek.py` and `xai.py` each define their
   own `MODELS` / `MODEL_NAME`. They are old standalone scripts that nothing
   imports. Do not edit them for model changes.
-- **Also update:** the pricing comment block above `MODELS`, the models table
-  in `README.md`, the "Current catalog" line in
-  `.cursor/rules/current-context.mdc`.
+- **Also update:** the pricing comment block above `MODELS` and the models
+  table in `README.md`.
 - **Recipe:** see "Add or retire a model" in `docs/RECIPES.md`.
 
 ### model.tiers
@@ -194,7 +192,7 @@ A declutter result shorter than this share of the raw posting is rejected
 ### prompt.resume.tex
 LaTeX rules appended for `.tex` resumes: return inner text only, never add
 braces or wrapper commands, escape specials. Related to the open brace issue
-in `.cursor/rules/current-context.mdc` (Known issues #1).
+in `docs/STATUS.md` (known issue 1).
 
 ### prompt.user_instructions
 Headings and intro text of the ADDITIONAL INSTRUCTIONS (saved on the session)
@@ -243,7 +241,7 @@ flag and the API `moddeg` field accept; the CLI choices are built from it.
 - **Mirror:** the dropdown labels in `TopBar.vue`.
 - **Also update:** `prompt.moddeg_guide` (rubric covers each level), the
   `INTERACTION: mod_deg x faux` section of `prompt.resume.system`, and the CLI
-  flags table in `.cursor/rules/current-context.mdc`.
+  flags table in `docs/STATUS.md`.
 
 ### moddeg.default
 Default rewrite level. The webapp always sends the store's value, so the
@@ -252,12 +250,12 @@ copies that should agree.
 - **Mirrors:** CLI `--moddeg` default and the `-n/--no` conflict check in
   `backend/main.py`, `TailorRequest.moddeg` in `backend/api/models.py`, and
   the unknown-value fallback in `backend/api/routers/tailor.py`.
-- **Also update:** CLI flags table in `.cursor/rules/current-context.mdc`.
+- **Also update:** CLI flags table in `docs/STATUS.md`.
 
 ### faux.default
 Default for Faux (allow plausible invented skills). Same split as
 `moddeg.default`: webapp store, CLI flag, API request model.
-- **Also update:** the CLI flags table in `.cursor/rules/current-context.mdc`.
+- **Also update:** the CLI flags table in `docs/STATUS.md`.
 
 ## Page limit and retries
 
@@ -276,7 +274,7 @@ CLI `--pages` flag has no default (off) on purpose.
   or TXT deletion, excludes nested DOCX tables, preserves entry content, and
   limits later page-fit passes
   to one new deletion. CLI shares these guards; fitting-candidate restoration
-  is webapp-only. See `.cursor/rules/page-limit-pagination.mdc`.
+  is webapp-only. See `docs/PAGE_FITTING.md`.
   A partial-token bullet cannot be counted as a fixed survivor.
 
 ### retry.cover_letter.max
@@ -310,7 +308,7 @@ button says so for 8 s (click to dismiss).
 
 ## Layout analysis (MBP)
 
-Background: `.cursor/rules/mbp-detection.mdc`. These tune how retry prompts
+Background: `docs/PAGE_FITTING.md` (Layout analysis). These tune how retry prompts
 rank bullets and paragraphs for shortening. All live in `visual_lines.py`.
 One- or two-word tails are prioritized regardless of width tier. Per-element
 `estimated_target_chars` / `estimated_chars_to_cut` estimate n-to-n-1 lines
@@ -325,22 +323,22 @@ existing PDF.
 Last-line fill cutoffs: below A is Tier A (likely small trim), below B is
 Tier B, the rest is Tier C. All tiers may shorten; no tier guarantees a saved
 line or authorizes deletion. **Also update:** the percentages in
-`.cursor/rules/mbp-detection.mdc`.
+`docs/PAGE_FITTING.md`.
 
 ### mbp.bullet_overhead
 Characters subtracted from the legacy rough `one_line_cap` for the bullet
 marker and indent. Retained for debug/CLI compatibility; the retry prompt's
 observed n-to-n-1 estimate does not use this document-wide capacity.
-**Also update:** `.cursor/rules/mbp-detection.mdc`.
+**Also update:** `docs/PAGE_FITTING.md` if it quotes the value.
 
 ### mbp.y_tolerance
 Points within which text spans count as the same visual line.
-**Also update:** `.cursor/rules/mbp-detection.mdc`.
+**Also update:** `docs/PAGE_FITTING.md` if it quotes the value.
 
 ### mbp.match_threshold
 Minimum `SequenceMatcher` ratio to map rendered text back to a placeholder
 key. Lower matches more (with more false links).
-**Also update:** `.cursor/rules/mbp-detection.mdc`.
+**Also update:** `docs/PAGE_FITTING.md` if it quotes the value.
 
 ### mbp.skip_keys
 Key suffixes (`_name`, `_role`, `_url`, `_tech`) excluded from fuzzy MBP
@@ -376,7 +374,7 @@ CLI `-f` choice to master template filename in `backend/templates/resume/`
 ### delimiters
 Jinja2 delimiters. `.tex.j2` uses `((( )))`, `{%% %%}` and `{## ##}` so they
 don't clash with LaTeX braces; docx and txt use the standard `{{ }}` family.
-Background: `.cursor/rules/latex-jinja2-delimiters.mdc`.
+Background: `docs/ARCHITECTURE.md` (Template delimiters).
 - **Mirrors (all must change together):** the upload hazard scan, the token
   strings written by `_generate_template_files` in `tailor.py`, the
   masked-resume regexes in `cover_letter.py`, nested-reference resolution in
@@ -531,7 +529,7 @@ Posting file used when `-p` is omitted. Bare filenames are looked up in
 
 ### cli.default_format
 CLI `-f` default (`doc`). Choices come from `template.cli`.
-**Also update:** `.cursor/rules/current-context.mdc` CLI flags table.
+**Also update:** the CLI flags table in `docs/STATUS.md`.
 
 ### test.matrix
 Formats `backend/test_all_models.py` runs by default. Models default to the

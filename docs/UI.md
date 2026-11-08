@@ -1,0 +1,137 @@
+# Webapp UI behavior
+
+The behavior contract for the Vue frontend (`frontend/resumate-webapp/src/`).
+Architecture and API: `docs/ARCHITECTURE.md`.
+
+Layout: top = `TopBar`; left sidebar = `SessionPanel`, `CoverLetterPanel`,
+`PlaceholderList`, `JobPostingPanel`; center = `DocumentViewer`; bottom =
+`OutputPanel` (once a resume output exists); app root = `FlashToast`.
+
+## Start-up
+
+`App.vue` calls `session.bootstrap()` once: poll `/api/health` with
+`waitForApi()` (up to 120 s), then load models, sessions and the voice-guide
+status. While waiting the sidebar shows "Loading sessions..."; on failure an
+error with **Retry**. Never call `/models` or `/sessions` before the health
+check succeeds: Vite is up before uvicorn finishes importing.
+
+## Top bar
+
+- **Model** (resume writing) and **Retry model** (page-fit edits, posting
+  declutter, key-word repair; "same as model" by default). Entries read
+  `key (tier)`.
+- Mod Deg, Faux, Quick label, Pages (default 1; empty = no limit).
+- Mute button for completion sounds, then **Tailor Resume**, which becomes a
+  red **Cancel** (spinner + elapsed time) during a tailor run. The stage label
+  shows beside it at `xl` widths, otherwise only in the tooltip.
+- The four model pickers (Model, Retry model, CL model, CL retry model) are
+  saved per session (`PATCH /sessions/{id}/model-prefs`) and restored when the
+  session opens. A session with no saved choice keeps the current picker.
+
+## Sessions (`SessionPanel`)
+
+- The upload box and saved-session list start expanded; the chevron collapses
+  both into one row. Collapse state is local to the panel.
+- A session row's star toggles `starred` without opening it; starred sessions
+  list first, each group in session-ID order. A new upload refreshes the list.
+
+## Two documents (`activeDoc`)
+
+Resume always; optional cover letter. `session.activeDoc` is `'resume' |
+'cover_letter'` and components bind to the `active*` computeds. Opening a
+session lands on the resume. Switcher tabs appear once a cover letter is
+uploaded; `CoverLetterPanel` also has "View & mark placeholders".
+
+## Highlights (`DocumentViewer`)
+
+- **Create**: select unmarked text, choose Sensitive or Tailor in the popover
+  (optional quick label). Overlaps are refused.
+- **Hover**: hand cursor, tooltip (type + key), resize handles at both ends.
+- **Left-click** a highlight: scroll its row to the top of the list.
+  **Right-click**: delete. Double-click does nothing.
+- **Resize**: drag an end; at least 1 char; overlap allowed mid-drag but
+  rejected on drop (409) with a revert and a red flash. An unedited sensitive
+  value follows the new text.
+- Jinja hazards (existing delimiter text in the upload): sticky red banner and
+  inline marks. Resume: Tailor disabled. Cover letter: Generate disabled.
+
+## Placeholder list (`PlaceholderList`)
+
+- Row click scrolls the highlight into view with a green locate pulse (clicks
+  on controls are ignored).
+- Rename: Enter commits; Esc, click-away or blur cancels; position kept.
+  Reorder: drag the grip.
+- Sensitive rows have an editable real value. Edits are saved to the session
+  shortly after typing, in order, and are awaited before a run starts, before
+  navigation and before a rename/type/resize/delete of that placeholder.
+- Reserved keys (e.g. `date_0`) are forced sensitive with a toast and are
+  filled with today's date (browser timezone) at generation.
+
+## Job posting panel (`JobPostingPanel`)
+
+- Job Posting, ACC, **Additional Instructions** (saved; every resume call,
+  retries included) and **Final Instructions** (this run only, appended last,
+  wins on conflict, cleared on session switch). Neither instruction box is
+  sent to cover letters.
+- ACC and instruction boxes autosave after a pause and flush on blur, before
+  runs and before navigation.
+
+## Cover letter panel (`CoverLetterPanel`)
+
+- No upload: Generate later writes a freeform `.txt` letter.
+- Uploaded: format badge, hazard note, view/mark, Replace (clears letter
+  placeholders and outputs), remove, CL Pages (docx/tex only).
+- **CL model** ("resume's model" by default) and **CL retry model** ("same as
+  CL model"; disabled for unpaged letters).
+- **Cover letter instructions**: saved with the session, sent only to letter
+  calls.
+- **Auto-Generate Cover Letter**: start a letter after each successful resume
+  output; skipped when the resume output has a `render_error`.
+
+## Runs
+
+- Only one run per session. While a tailor runs, Tailor is Cancel; while a
+  manual retry runs, the Output panel's retry button becomes **Cancel retry
+  (stage... m:ss)**; while a letter runs, the letter button becomes **Cancel
+  cover letter (...)**. Other run buttons are disabled meanwhile.
+- Cancel frees the UI at once and keeps the previous output. If the run had
+  already saved (`late`), an amber toast says the result is in the session
+  history but not shown.
+- Editing (highlights, values, boxes) stays allowed during a run; the run
+  uses the state captured at the click.
+- After a cancel the store watches the run (every 2 s, up to 15 min). If its
+  LLM reply arrives and is thrown away, an amber pill appears just left of the
+  mute button for 8 s (click dismisses).
+- Session switch or Home detaches without cancelling; reopening the session
+  (or reloading) re-attaches. A lost run (API restarted, 404, or 10 failed
+  polls) shows "Lost track of the run".
+
+## Output panel (`OutputPanel`)
+
+- Resume tabs: **Output**, **Changes Made**, **Diff**, and **Cover Letter**.
+  The panel is resizable by dragging its top edge.
+- **Changes Made**: the identified key words (blue = in the final resume,
+  amber = missing), a toggle showing the job posting as the LLM saw it with
+  its declutter status, then one entry per stage with its summary (legacy
+  per-key text only for older outputs).
+- **Diff**: stage selector and vs Original / vs Previous toggle.
+- Page badge, retry number, and **Retry (page limit)** when still over target.
+- `render_error`: short red badge plus a red "PDF render failed" banner in
+  the Output body with the full message and Likely brace culprits; Changes and
+  Diff still work.
+- LLM failures: error toast `502: LLM call failed: ...`; no partial output.
+- **Cover Letter tab**: Generate / Regenerate (marked stale when a newer
+  resume output exists). Without a personal voice guide, a collapsible note
+  recommends one and explains how to make it and where to save it
+  (`backend/resources/cover_letter_voice.md`); it also shows before any letter
+  exists. With a letter: models used, which voice guide, local check notes
+  (e.g. a voice-rule repair), table actions, and Output / Changes / Diff
+  sub-tabs.
+- Completion sounds: iPhone sound for a resume output, Samsung sound for a
+  letter. The mute choice is page state (unmuted on reload).
+
+## Styles (`src/style.css`)
+
+`.placeholder-tailor-inline` (blue), `.placeholder-sensitive-inline` (gold),
+`.jinja-hazard-inline` (red), `.ph-resize-handle`, `.ph-flash-error` (red),
+`.ph-flash-locate` (green, distinct from both placeholder colors).

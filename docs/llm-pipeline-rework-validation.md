@@ -127,15 +127,9 @@ Windows asyncio's localhost socket-pair creation stalled inside the sandbox.
 The TestClient checks ran successfully after approved execution outside the
 sandbox. This is an execution-environment limitation, not a product fix.
 
-Temporary artifacts retained for this validation:
-
-- Final offline check: `C:\Users\<user>\AppData\Local\Temp\resumate-pipeline-check-htz77nrj`
-- Successful live check and synthetic TeX PDF: `C:\Users\<user>\AppData\Local\Temp\resumate-pipeline-check-qeb5g9qi`
-- Reconverted live cover-letter PDF: `C:\Users\<user>\AppData\Local\Temp\resumate-letter-pdf-0mzz_7xn`
-
 Each successful smoke run writes a sanitized `summary.json` in its temporary
-root, listing call stages, model keys, and page results. Temporary artifacts
-are not part of the repository. These checks provide focused regression
+root (under the system temp folder), listing call stages, model keys, and page
+results. Temporary artifacts are not part of the repository. These checks provide focused regression
 coverage for the rework, not a comprehensive security or document-format
 test suite.
 
@@ -182,10 +176,9 @@ closure with an earlier request still in flight remains best effort, even
 with keepalive.
 
 The isolated browser API and Vite processes were stopped after verification;
-no fake provider service was left running on the app's normal ports.
-Synthetic browser artifacts remain under the gitignored
-`backend/sessions/_codex_ui/`. Screenshot:
-`C:/Users/<user>/.codex/visualizations/2026/11/08/01a1ba41-ef97-7171-b279-1969086df30d/resumate-rework-desktop.jpg`.
+no fake provider service was left running on the app's normal ports. The
+synthetic browser session and its fake-provider server were deleted after
+review.
 
 ### Completion boundary
 

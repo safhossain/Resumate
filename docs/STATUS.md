@@ -1,0 +1,94 @@
+# Status: known issues, decisions and to-dos
+
+Keep this file current when an issue is found or fixed, or a to-do lands or
+is decided against.
+
+## Known issues (open)
+
+### 1. TeX brace imbalance from selections that contain structural braces
+
+When a `.tex` placeholder's selected text includes a structural `}` (for
+example `Landmine Detection Rover} \faGithub`, where the `}` closes the
+template's `\textbf{`), models that keep the value verbatim render fine and
+models that "fix" it by dropping the `}` leave a group unclosed, so pdflatex
+fails. The outcome depends on the model's behavior, not on random brace
+invention.
+
+- `_tex_brace_warning` (placeholders router) warns on unbalanced selections
+  but does not block.
+- `_normalize_tex_values` (tailor) only repairs the opposite case: an extra
+  trailing `}` added by the model.
+- The webapp shows `render_error` with "Likely" culprit sites and placeholder
+  brace-depth drift.
+
+**Decision (2026-09):** leave it to the user, who re-selects to exclude the
+structural brace. Blocking or auto-splitting at mark time, or restoring
+dropped braces after the LLM call, are deliberately not implemented.
+
+### 2. Saved sessions don't restore their outputs
+
+`session.json` keeps `outputs[]` and `cover_letter.outputs[]` (files in
+`runs/<run_id>/`, older ones in `outputs/` / `outputs_cl/`), but opening a
+session does not load them into the Output panel. A run that finished while
+you were in another session is only in that session's history.
+
+### 3. Run state is in memory
+
+Restarting the API, including `--reload` on a backend save, forgets in-flight
+runs; the UI reports the run as lost.
+
+## Decisions
+
+- **Page-fit edits stay manual after the first (2026-11-08).** The automatic
+  edit in `/tailor` only shortens; deleting a bullet needs a manual retry
+  (at most one bullet per pass). An automatic second, deletion-capable pass
+  was considered and not adopted for now. See `docs/PAGE_FITTING.md`.
+- **Raw ACC in the first call.** The ACC is sent in full rather than
+  summarized or selected, to give the writing call the most material.
+- **Declutter does no qualitative work.** It removes boilerplate only; key
+  words come from the first tailoring call.
+
+## To do (short term)
+
+1. **Broader CLI parity**: separate retry model, posting declutter, key-word
+   orchestration and bullet restoration after fitting edits. The CLI's
+   informational pre-render could then be removed.
+2. **Restore outputs on session load** (known issue 2).
+3. **PDF input**: `file_type_pdf.py` is a stub.
+4. **Table actions for the resume**: the protocol exists but is wired only for
+   cover letters.
+
+## To do (later)
+
+- **Prompt caching** for repeated calls (stable system prompts, the ACC).
+- **Learn from the user's edits**: diff generated letters and resumes against
+  what was actually sent and feed that back (for example into the voice
+  guide).
+- **Webapp placeholder reuse**: one key driving several spans (today each
+  occurrence needs its own key).
+- **LLM-derived output names**: company, role or requisition id in filenames.
+- **Placeholder quote adapter**: store LaTeX-style opening quotes
+  (two backticks) in values and convert them to a curly opening quote
+  (U+201C) for docx and txt output only (TeX already renders them). Touches
+  `pipeline.build_context` / `context_helpers.py` and the docx/txt handlers.
+- **Runs**: true provider-side abort on cancel (streaming), back-off for the
+  cancelled-run watcher, a persisted run registry so `--reload` keeps runs.
+- Optional: a sentinel escape for a literal `REMOVE_BULLETPOINT`; deeper
+  brace tooling; a venv launcher for `npm run dev`.
+
+## CLI flags (`backend/main.py`)
+
+| Flag | Default | Notes |
+|---|---|---|
+| `-c` / `-n` | call | call the LLM, or render the original values only |
+| `-f` / `--format` | `doc` | `doc`, `tex`, `txt`, `pdf` (stub) |
+| `-m` / `--model` | `claude/opus-5` | any key in `MODELS`; also `ollama/<name>` |
+| `-o` / `--output` | `json` | `json` = full pipeline; `stream` = raw LLM text, no files |
+| `-p` / `--posting` | `posting_1.txt` | posting path; a bare name looks in `backend/postings_new/` |
+| `--moddeg` | `low` | `low`, `medium-low`, `medium`, `medium-high`, `high` |
+| `--faux` | off | allow plausible additions |
+| `--pages N` | off | docx/tex page target with page-fit edits; ignored for txt |
+| `-y` / `--yes` | off | run the second page-fit edit without asking (needs `--pages`) |
+
+`-n` cannot be combined with `--model`, `--output`, `--moddeg`, `--faux`,
+`--pages` or `-y`.

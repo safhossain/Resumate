@@ -188,3 +188,12 @@ API keys. The frontend persistence check requires Node 22+ for its test runner
 
 See [the pipeline rework validation report](docs/llm-pipeline-rework-validation.md)
 for results and coverage limits.
+
+## Documentation
+
+- [AGENTS.md](AGENTS.md): start here if you are an AI coding agent; invariants and traps.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): LLM pipelines, API, sessions, runs, offset contract.
+- [docs/PAGE_FITTING.md](docs/PAGE_FITTING.md): page limits, page-fit retries, layout analysis.
+- [docs/UI.md](docs/UI.md): webapp panels and interactions.
+- [docs/STATUS.md](docs/STATUS.md): known issues, decisions, to-dos, CLI flags.
+- [docs/KNOBS.md](docs/KNOBS.md) and [docs/RECIPES.md](docs/RECIPES.md): settings and multi-file changes.

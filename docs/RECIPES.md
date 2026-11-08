@@ -8,12 +8,10 @@ Every recipe ends the same way:
 1. `python -m py_compile <changed .py files>` (no venv needed).
 2. `npx vue-tsc -b` inside `frontend/resumate-webapp` if any frontend file changed.
 3. `python scripts/knobs.py --check`.
-4. Update the `.cursor/rules/*.mdc` file that describes the area (see the
-   docs map in `AGENTS.md`).
-
-The original pipeline-rework handoff deferred broad rule-file updates. The
-conservative page-fit continuation updates the page-limit, MBP and
-current-context rules; other rule-file refreshes remain deferred.
+4. Update the tracked doc that describes the area (see the docs map in
+   `AGENTS.md`): `docs/ARCHITECTURE.md`, `docs/PAGE_FITTING.md`,
+   `docs/UI.md` or `docs/STATUS.md`. If you use Cursor, refresh the matching
+   local `.cursor/rules/*.mdc` file too (that folder is not in git).
 
 ## Pipeline contracts to preserve
 
@@ -91,8 +89,7 @@ orchestration are deferred, so a webapp change does not imply CLI parity.
    `model_id`, `tier`. For a Claude model with adaptive thinking on by
    default, add `"thinking": "adaptive"`.
 2. Same file: add its price row to the comment block above `MODELS`.
-3. `README.md` models table and the "Current catalog" line in
-   `.cursor/rules/current-context.mdc`.
+3. `README.md` models table.
 4. Retiring the current default? Change `model.default` first. `LLM_CALL.py`
    raises at import if the default is missing from `MODELS`.
 5. Nothing else: the dropdown, `/models`, CLI help and `test_all_models.py`
@@ -237,7 +234,7 @@ Reserved keys are always sensitive and get a computed value at render time.
    rejects it.
 3. Pass it into `main(...)` and through to `CALL` or the handlers.
 4. Add an example to `_EXAMPLES`, the README examples, and the CLI flags table
-   in `.cursor/rules/current-context.mdc`.
+   in `docs/STATUS.md`.
 
 ## Add an API endpoint
 
@@ -274,7 +271,7 @@ This is large. Existing formats: docx, txt, tex. PDF has a stub
 3. Webapp upload: a `_process_<fmt>` function in
    `backend/api/routers/upload.py` that emits the offset-contract DOM (one
    `<div data-element-id data-offset class="resume-element">` per element;
-   read the contract in `.cursor/rules/webapp-architecture.mdc` first), plus
+   read the contract in `docs/ARCHITECTURE.md` first), plus
    hazard sequences in `_JINJA_HAZARD_SEQS`.
 4. Template generation: token insertion in `_generate_template_files`
    (`tailor.py`) and the masked-resume regex in `cover_letter.py` (knob
