@@ -8,7 +8,7 @@ uses, and logs which keys it redacted (never the values).
 
 Matching is case-insensitive and tolerant of whitespace differences. Values
 that look like phone numbers also match with any separators between the
-digits, so ``(437) 928-4709`` catches ``437.928.4709``.
+digits, so ``(555) 010-0199`` catches ``555.010.0199``.
 """
 
 from __future__ import annotations
