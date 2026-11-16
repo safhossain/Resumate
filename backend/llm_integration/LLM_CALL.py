@@ -26,6 +26,7 @@ from .mod_deg_examples import mod_deg_guide
 from .output_checks import fix_typography
 from backend.constants import REMOVE_SENTINEL
 from backend.loading_spinner import with_loading
+from backend.parsers_and_generators.page_fit_plan import FitPlan, plan_fit
 from backend.parsers_and_generators.resume_entries import RemovalPolicy, guard_removals
 
 # Anthropic flagship model. Single source of truth for CLI + webapp defaults.
@@ -401,41 +402,48 @@ INPUT (one JSON object, then the RENDERED LAYOUT ANALYSIS as text)
                       sentence.
     resume_skeleton   The document with each placeholder as a token, for structure: which
                       bullets belong to which job, which keys are headings or skills lines.
-    placeholders      {key: current value} for the keys you may edit.
-    locked            {key: value} for keys you may not edit (titles, URLs). Context only.
+    placeholders      {key: current value} for the keys you may edit in this pass. When an EDIT
+                      PLAN follows, these are exactly the planned keys.
+    read_only         {key: value} for every other key. Context only: do not edit these.
     mod_deg           How freely you may reword while shortening. At low, preserve phrasing and
                       tighten redundant words; it never means preferring whole-bullet deletion.
     removal_policy    Verified bullet groups, fixed-bullet counts and removable keys. Unknown or
                       partial fields cannot be deleted. These are structural constraints.
-    page_status       Pages now, the target, and which attempt this is.
+    page_status       Pages now, the target, which pass this is, and removable_now: the keys you
+                      may delete in this pass (usually none).
 
 HOW LINES ARE SAVED
     An element only takes less space when its text fits on FEWER rendered lines. Trimming a few
-    words while it still wraps onto the same number of lines saves nothing. Work in this order:
-    1. Start with paragraphs AND bullets whose final line has only 1 or 2 words. Tighten wording
-       throughout the value to pull those words up. Preserve the trailing words' meaning.
-    2. Aim for ONE fewer line per target: 3 lines -> 2, or 2 -> 1. A three-line bullet ending
-       with "release checks" should keep its evidence and reach two lines, not be crushed to one.
-    3. Next try other short tails, then fuller tails if necessary. Tier C can still be shortened.
-       Preserve actions, scope, outcomes and supporting evidence, not just isolated keywords.
-    Character targets and line savings are estimates, not hard caps or guaranteed fit. Reduce
-    only as much as the measured overflow suggests; do not add an extra line of safety margin.
-    When the measurement is uncertain, make a small useful edit and let the next render decide.
+    words while it still wraps onto the same number of lines saves nothing. Each edit should make
+    its element lose exactly ONE rendered line: 3 lines -> 2, or 2 -> 1. A three-line bullet
+    ending with "release checks" should keep its evidence and reach two lines, not be crushed to
+    one. Tighten wording throughout the value (filler words, redundant phrases, wordy
+    constructions) rather than chopping off its ending; keep actions, scope, outcomes and
+    supporting evidence, not just isolated keywords.
 
-PROGRESSIVE EDITING
-    - First page-fit pass: shortening only. No bullet deletion, blanking or merging bullets away.
-    - Later passes: continue tightening first. Only if page_status.allow_removals is true, you
-      may set at most ONE key from removal_policy.removable_keys to exactly REMOVE_BULLETPOINT.
-      Choose redundant evidence whose loss is least costly, after the cheap line savings.
-    - Every retained job/project must keep at least one substantive evidence bullet; prefer two
-      for a current or recent role when available. Never leave a title/date with no bullets.
-    - Never delete or blank an unclassified field. If safe edits are insufficient, preserve the
-      content and explain that further fitting is needed. Do not invent a deletion quota.
+EDIT PLAN
+    When the analysis includes an EDIT PLAN, it was chosen by measuring the rendered document:
+    the fewest, cheapest edits expected to recover the overflow, so as little content as possible
+    is lost. Edit every planned key and nothing else. For each, cut about the suggested number of
+    characters: a little more is fine, far more throws away evidence for no extra saving. If a
+    planned key carries a note that an earlier edit did not remove a line, cut a little more than
+    that edit did. The result is rendered and measured again; edits that turn out to be unneeded
+    are undone automatically, and further passes follow if it still overflows.
+    Without an EDIT PLAN, start with values whose last rendered line holds only 1 or 2 words and
+    make small, useful edits; the next render decides.
+
+DELETION
+    Only a key listed in page_status.removable_now may be set to exactly REMOVE_BULLETPOINT, at
+    most one per pass, and only as redundant evidence whose loss is least costly. Every retained
+    job/project must keep at least one substantive evidence bullet; prefer two for a current or
+    recent role when available. Never leave a title/date with no bullets. Never delete or blank
+    any other field. If safe edits are insufficient, preserve the content and say that further
+    fitting is needed.
 
 OUTPUT (one JSON object, strict schema)
     edits            Only the values you change, as {key, value}. Do not list unchanged keys.
-    changes_summary  1 to 2 sentences: what you cut or shortened and about how many lines that
-                     may free. Do not claim it fits until it has been rendered.
+    changes_summary  1 to 2 sentences: what you shortened and about how many lines that may free.
+                     Do not claim it fits until it has been rendered.
 
 RULES
     - Never add facts, tools or claims. A kept bullet must still read as a complete thought.
@@ -504,6 +512,49 @@ def _format_mbp_analysis(mbp_analysis=None, *, actual_pages=None, target_pages=N
     return "\n".join(parts) + "\n"
 
 
+def _format_fit_plan(plan: FitPlan, lines_on_last_page: int | None = None) -> str:
+    """The layout block for a planned pass: how much to recover, which keys
+    to shorten, and by about how much. Only a new render proves a saving."""
+    parts = ["", "RENDERED LAYOUT ANALYSIS (measured from the rendered output)"]
+    pitch = plan.line_pitch
+    if plan.required_pt is None:
+        parts.append("    The overflow could not be measured; the plan starts with the cheapest short tails.")
+    else:
+        status = f"    Pages now: {plan.pages_now}, target: {plan.target_pages}."
+        if pitch > 0:
+            status += (f" Content past the target: ~{round(plan.required_pt)} pt, about "
+                       f"{plan.required_pt / pitch:.1f} lines at this document's spacing "
+                       f"({pitch:.1f} pt per line).")
+        parts.append(status)
+        if plan.pages_now is not None and plan.pages_now - plan.target_pages > 1:
+            parts.append("    More than one page over target: shortening alone is unlikely to be enough.")
+        elif plan.reachable is False:
+            parts.append("    Even shortening every measured candidate may not recover all of it; "
+                         "later passes will continue.")
+    if lines_on_last_page is not None:
+        parts.append(f"    Visual lines on the last page: {lines_on_last_page} (context only).")
+    parts += ["", "EDIT PLAN (edit exactly these keys; each should lose ONE rendered line)"]
+    for e in plan.selected:
+        tail = e.last_line_text.strip()
+        if len(tail) > 100:
+            tail = tail[:97] + "..."
+        word = "word" if e.last_line_words == 1 else "words"
+        parts.append(f"    - {e.key} ({e.kind}): {e.lines_now} -> {e.target_lines} lines; "
+                     f'last line has {e.last_line_words} {word}: "{tail}"')
+        if e.suggested_cut is not None:
+            parts.append(f"      Cut about {e.suggested_cut} characters ({e.value_chars} -> "
+                         f"~{e.value_chars - e.suggested_cut}); saves ~{round(e.save_pt)} pt.")
+        else:
+            parts.append(f"      No reliable character estimate: a small trim; saves ~{round(e.save_pt)} pt.")
+        if e.note:
+            parts.append(f"      Note: {e.note}")
+    if plan.required_pt is not None:
+        parts.append(f"    Planned savings: ~{round(plan.planned_pt)} pt of ~{round(plan.required_pt)} pt needed.")
+    parts += ["    Estimates only: the result is rendered and measured, unneeded edits are undone,",
+              "    and further passes follow if it still overflows."]
+    return "\n".join(parts) + "\n"
+
+
 def _format_lengths(values: dict) -> str:
     width = max((len(k) for k in values), default=10)
     rows = sorted(values.items(), key=lambda kv: len(kv[1]), reverse=True)
@@ -531,27 +582,46 @@ def RETRY(
     additional_instructions: str | None = None,
     final_instructions: str | None = None,
     removal_policy: RemovalPolicy | None = None,
+    plan: FitPlan | None = None,
+    allow_removals: bool | None = None,
 ) -> dict:
-    """One page-fit edit call. Returns ``{placeholders, edits, changes_summary}``
-    where ``placeholders`` is *placeholders* with the edits merged in.
+    """One page-fit edit call. Returns ``{placeholders, edits, changes_summary,
+    planned_keys}`` where ``placeholders`` is *placeholders* with the edits
+    merged in.
 
-    Only non-locked keys are editable (enforced by the schema's key enum and
-    again when merging). User instructions are appended like everywhere else,
-    since a user may say how to trim ("never drop the X bullet").
+    *plan* (``page_fit_plan.plan_fit``) names the keys to shorten; without one
+    it is built from *mbp_analysis*. The schema's key enum allows only the
+    planned keys (plus, when deletion is allowed, removable keys, which may
+    only be set to the sentinel). Without a usable plan every non-locked key
+    is editable. *allow_removals* defaults to "a later pass that still
+    overflows"; it is never granted when the page count is unknown or fits.
+    User instructions are appended like everywhere else, since a user may say
+    how to trim ("never drop the X bullet").
     """
     selected = _resolve_model(model)
     editable = [k for k, v in placeholders.items()
                 if not is_locked_key(k) and isinstance(v, str) and v.strip()
                 and REMOVE_SENTINEL not in v]
     editable_set = set(editable)
-    allow_removals = attempt > 1 and actual_pages is not None and actual_pages > target_pages
+    over = actual_pages is not None and actual_pages > target_pages
+    allow_removals = over and (attempt > 1 if allow_removals is None else allow_removals)
+    if plan is None:
+        plan = plan_fit(mbp_analysis, pages_now=actual_pages, target_pages=target_pages,
+                        editable=editable)
+    planned = [k for k in (plan.keys if plan else []) if k in editable_set]
+    shorten_keys = planned or editable
+    removable_now = sorted(
+        k for k in (removal_policy.removable_keys if (removal_policy and allow_removals) else ())
+        if k in editable_set and k not in shorten_keys
+    )
+    shorten_set, removal_set = set(shorten_keys), set(removable_now)
     body = {
         "target": target or "(not stated)",
         "content_brief": content_brief or "(not available)",
         "keywords_to_keep": keywords or [],
         "resume_skeleton": resume_skeleton,
-        "placeholders": {k: placeholders[k] for k in editable},
-        "locked": {k: v for k, v in placeholders.items() if k not in editable_set},
+        "placeholders": {k: placeholders[k] for k in shorten_keys},
+        "read_only": {k: v for k, v in placeholders.items() if k not in shorten_set},
         "mod_deg": _enum_value(mod_deg) if mod_deg is not None else "medium",
         "removal_policy": (removal_policy or RemovalPolicy()).as_dict(),
         "page_status": {
@@ -561,6 +631,7 @@ def RETRY(
             "attempt": attempt,
             "allow_removals": allow_removals,
             "max_bullet_removals": 1 if allow_removals else 0,
+            "removable_now": removable_now,
             "note": (
                 "Page count unavailable: shorten conservatively; deletion is forbidden."
                 if actual_pages is None else
@@ -569,22 +640,28 @@ def RETRY(
             ),
         },
     }
-    prompt = (
-        payload_json(body)
-        + "\n"
-        + _format_mbp_analysis(mbp_analysis, actual_pages=actual_pages, target_pages=target_pages)
-        + _format_lengths(body["placeholders"])
+    layout = (
+        _format_fit_plan(plan, getattr(mbp_analysis, "lines_on_last_page", None)) if planned
+        else _format_mbp_analysis(mbp_analysis, actual_pages=actual_pages, target_pages=target_pages)
     )
+    prompt = payload_json(body) + "\n" + layout + _format_lengths(body["placeholders"])
     system = RETRY_SYSTEM + (_TEX_ADDENDUM if file_format == "tex" else "")
     resp = ask_json(
         selected,
         append_user_instructions(prompt, additional_instructions, final_instructions),
-        build_retry_schema(editable),
+        build_retry_schema(shorten_keys + removable_now),
         system=system,
         effort=EFFORT["retry"],
     )
-    edits = resp.get("edits") or []
-    merged, _ = merge_edits(placeholders, edits, editable_set)
+    # Removal-only keys accept nothing but the exact sentinel.
+    edits = [
+        e for e in (resp.get("edits") or [])
+        if isinstance(e, dict) and (
+            e.get("key") in shorten_set
+            or (e.get("key") in removal_set and str(e.get("value", "")).strip() == REMOVE_SENTINEL)
+        )
+    ]
+    merged, _ = merge_edits(placeholders, edits, shorten_set | removal_set)
     merged, _ = fix_typography(merged, placeholders)
     merged, blocked = guard_removals(
         placeholders, merged, removal_policy, allow_removals=allow_removals, max_removals=1,
@@ -593,6 +670,7 @@ def RETRY(
         "placeholders": merged,
         "edits": [{"key": k, "value": merged[k]} for k in editable if merged[k] != placeholders[k]],
         "changes_summary": _guard_summary(resp.get("changes_summary", ""), blocked),
+        "planned_keys": planned,
     }
 
 

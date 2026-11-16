@@ -14,19 +14,26 @@ Terminology:
 
 from __future__ import annotations
 
-import re
+import statistics
+import unicodedata
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
 
 from ..constants import REMOVE_SENTINEL
 
-_BULLET_CHARS = set("•●▪›◦⁃–-")
-_BULLET_RE = re.compile(
-    r'^[\s\u2022\u2023\u25e6\u2043\u2219\u25cf\u25aa\u25ab\-\*\•●▪›◦⁃]+\s'
-)
+# Single-character list markers that are punctuation-like rather than symbols.
+# Symbol, dash and private-use characters are recognized by category instead:
+# LibreOffice renders Word's Symbol-font bullet as U+F0B7 (private use), and
+# Wingdings bullets land in the same range.
+_MARKER_PUNCT = set("•‣⁃∙·*>›»◦▪●–-+")
+_MARKER_CATEGORIES = ("So", "Co", "Pd")
 # KNOB mbp.y_tolerance: pts; spans within this vertical distance are one visual line
 Y_CLUSTER_TOLERANCE = 3.0  # pts — spans within this Y range are same visual line
+# KNOB mbp.line_gap_factor: a gap above this multiple of the document's typical line pitch starts a new element
+LINE_GAP_FACTOR = 1.35
+# Fallback pitch (pts) when a page has too few lines to measure one.
+_FALLBACK_PITCH = 13.5
 
 
 @dataclass
@@ -141,12 +148,41 @@ def extract_visual_lines(pdf_path: Path, page_num: int | None = None) -> list[Vi
     return all_lines
 
 
-def _is_bullet_start(text: str) -> bool:
-    """Check if text starts with a bullet character."""
-    stripped = text.lstrip()
-    if not stripped:
+def _is_marker(token: str) -> bool:
+    """True for a lone list-marker glyph: a bullet symbol, dash, asterisk or a
+    private-use glyph (how Symbol/Wingdings bullets come out of a PDF)."""
+    if len(token) != 1:
         return False
-    return stripped[0] in _BULLET_CHARS or bool(_BULLET_RE.match(text))
+    return token in _MARKER_PUNCT or unicodedata.category(token) in _MARKER_CATEGORIES
+
+
+def _is_bullet_start(text: str) -> bool:
+    """True when the line begins with a list marker followed by text."""
+    parts = text.split(None, 1)
+    return len(parts) == 2 and _is_marker(parts[0])
+
+
+def strip_marker(text: str) -> str:
+    """*text* without a leading list marker (unchanged when it has none)."""
+    parts = text.split(None, 1)
+    if len(parts) == 2 and _is_marker(parts[0]):
+        return parts[1]
+    return text.strip()
+
+
+def line_pitch(visual_lines: list[VisualLine]) -> float:
+    """The document's typical distance between consecutive lines (pts).
+
+    The median of same-page line-to-line distances: most consecutive pairs are
+    wrapped lines or adjacent list items, so this tracks the template's own line
+    spacing (about 18 pt at 1.5 spacing, 12-14 pt single-spaced).
+    """
+    gaps = [
+        b.y_mid - a.y_mid
+        for a, b in zip(visual_lines, visual_lines[1:])
+        if a.page_num == b.page_num and b.y_mid > a.y_mid
+    ]
+    return statistics.median(gaps) if len(gaps) >= 3 else _FALLBACK_PITCH
 
 
 def group_into_elements(
@@ -158,17 +194,19 @@ def group_into_elements(
     Group consecutive visual lines into logical elements.
 
     Heuristics:
-    - A line starting with a bullet char (•, -, etc.) begins a new bullet element.
+    - A line starting with a list marker (•, -, a private-use Symbol bullet,
+      etc.) begins a new bullet element.
     - Continuation lines of a bullet are expected at x_min close to the second
       line's indent (bullet text hangs right of the marker), typically ~9pt right
       of the bullet char x.
-    - A line with a significantly different left margin or a large Y-gap starts
-      a new element.
+    - A line with a significantly different left margin, or a gap larger than
+      ``LINE_GAP_FACTOR`` times the document's line pitch, starts a new element.
     - Short non-bullet lines are labeled "heading".
     """
     if not visual_lines:
         return []
 
+    max_gap = line_pitch(visual_lines) * LINE_GAP_FACTOR
     elements: list[LogicalElement] = []
     current: LogicalElement | None = None
     # For bullet elements: the x_min of the first continuation line (text indent)
@@ -190,7 +228,7 @@ def group_into_elements(
             prev_line = current.lines[-1]
             y_gap = vl.y_mid - prev_line.y_mid
 
-            if y_gap > 18.0:
+            if y_gap > max_gap:
                 start_new = True
             elif current.kind == "bullet":
                 # Bullet continuation: this line should have x_min close to
@@ -244,10 +282,6 @@ TIER_B_THRESHOLD = 0.55   # last-line fill below this → moderate effort
 # KNOB mbp.bullet_overhead: chars the bullet marker + indent eat from a line's capacity
 BULLET_OVERHEAD = 8       # chars eaten by bullet marker + indent in rendered output
 
-_STRIP_BULLETS_RE = re.compile(
-    r'^[\s\u2022\u2023\u25e6\u2043\u2219\u25cf\u25aa\u25ab\-\*\•●▪›◦⁃]+\s*'
-)
-
 # Keys whose rendered text includes template content (dates, labels, etc.)
 # that the LLM cannot control — skip these from MBP targeting.
 # KNOB mbp.skip_keys: key suffixes never offered as shortening targets
@@ -277,6 +311,8 @@ class MbpDetail:
     target_line_count: int | None = None
     estimated_target_chars: int | None = None
     estimated_chars_to_cut: int | None = None
+    # Vertical space (pts) one line of this element takes: what losing a line saves.
+    line_pitch_pt: float | None = None
 
     @property
     def is_short_tail(self) -> bool:
@@ -292,6 +328,26 @@ class MbpAnalysis:
     total_visual_lines: int
     lines_on_last_page: int
     ref_width: float
+    # Additive geometry for the page-fit planner (defaults keep older callers).
+    line_pitch: float = 0.0
+    # (first, last) line y_mid per page, page 1 first; empty when unmeasured.
+    page_extents: list[tuple[float, float]] = field(default_factory=list)
+
+    def overflow_pt(self, target_pages: int) -> float | None:
+        """Vertical space (pts) the content past *target_pages* takes, counting
+        each line as one pitch. None when the geometry was not measured.
+
+        This ignores free space at the bottom of the last target page: Word's
+        keep-with-next and widow/orphan rules decide how much of it can be
+        reused, so the estimate errs on the side of more savings. Fitting edits
+        are re-rendered, and unneeded ones are undone afterwards.
+        """
+        if not self.page_extents or self.line_pitch <= 0:
+            return None
+        return sum(
+            (last - first) + self.line_pitch
+            for first, last in self.page_extents[target_pages:]
+        )
 
     @property
     def tier_a(self) -> list[MbpDetail]:
@@ -333,7 +389,7 @@ def _one_fewer_line_estimate(elem: LogicalElement, value: str) -> tuple[int | No
     if not elem.is_mbp or len(value) < 2:
         return None, None
     lines = [" ".join(line.text.split()) for line in elem.lines]
-    lines[0] = _STRIP_BULLETS_RE.sub("", lines[0]).strip()
+    lines[0] = strip_marker(lines[0]).strip()
     if not all(lines) or not _last_line_word_count(lines[-1]):
         return None, None
     retained_chars = len(" ".join(lines[:-1]))
@@ -390,6 +446,11 @@ def analyze_mbps(
     avg_bullet = sum(bullet_chars) / len(bullet_chars) if bullet_chars else 0.0
     avg_para = sum(para_chars) / len(para_chars) if para_chars else 0.0
     lines_on_last = sum(1 for vl in visual_lines if vl.page_num == max_page)
+    pitch = line_pitch(visual_lines) if visual_lines else 0.0
+    page_extents: list[tuple[float, float]] = []
+    for page in range(1, max_page + 1):
+        ys = [vl.y_mid for vl in visual_lines if vl.page_num == page]
+        page_extents.append((min(ys), max(ys)) if ys else (0.0, -pitch))
 
     # Fuzzy-match MBP elements to placeholder keys
     # KNOB mbp.match_threshold: min fuzzy-match ratio to link rendered text back to a placeholder key
@@ -417,7 +478,7 @@ def analyze_mbps(
         else:
             tier = "C"
 
-        clean = _norm(_STRIP_BULLETS_RE.sub("", elem.full_text).strip())
+        clean = _norm(strip_marker(elem.full_text))
         if not clean:
             continue
 
@@ -471,6 +532,9 @@ def analyze_mbps(
             target_line_count=elem.line_count - 1,
             estimated_target_chars=estimated_target,
             estimated_chars_to_cut=estimated_cut,
+            line_pitch_pt=round(
+                (last.y_mid - elem.lines[0].y_mid) / (elem.line_count - 1), 1,
+            ),
         ))
 
     return MbpAnalysis(
@@ -480,4 +544,6 @@ def analyze_mbps(
         total_visual_lines=len(visual_lines),
         lines_on_last_page=lines_on_last,
         ref_width=round(ref_width, 1),
+        line_pitch=round(pitch, 1),
+        page_extents=page_extents,
     )

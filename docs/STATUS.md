@@ -39,10 +39,18 @@ runs; the UI reports the run as lost.
 
 ## Decisions
 
-- **Page-fit edits stay manual after the first (2026-11-08).** The automatic
-  edit in `/tailor` only shortens; deleting a bullet needs a manual retry
-  (at most one bullet per pass). An automatic second, deletion-capable pass
-  was considered and not adopted for now. See `docs/PAGE_FITTING.md`.
+- **Planned, verified page fitting (2026-11-16).** Each page-fit run plans
+  the fewest, cheapest one-line edits from the measured overflow, lets the
+  retry model edit only those keys, re-renders and verifies, and repeats up
+  to 3 shorten-only passes; once it fits, edits the page does not need are
+  undone. This replaces "one automatic edit, the rest manual" (2026-11-08)
+  for shortening. Deletion stays manual: at most one bullet per manual retry,
+  never in the automatic run. See `docs/PAGE_FITTING.md`.
+- **DOCX layout analysis fixed (2026-11-16).** It did not recognize Word's
+  Symbol-font bullets (U+F0B7 after LibreOffice) and split 1.5-spaced wrapped
+  lines with a fixed 18 pt gap, so DOCX retries were given wrong or no
+  targets. Markers are now recognized by glyph class and the gap is relative
+  to the document's line pitch.
 - **Raw ACC in the first call.** The ACC is sent in full rather than
   summarized or selected, to give the writing call the most material.
 - **Declutter does no qualitative work.** It removes boilerplate only; key

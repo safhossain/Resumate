@@ -43,9 +43,9 @@ right area, and run `--check`. If you remove or rename one, do both sides.
 | LLM and models | model.default, model.catalog, model.tiers, llm.providers, llm.claude.max_tokens, llm.claude.effort, llm.deepseek.max_tokens, llm.deepseek.json_attempts, env.file |
 | Prompts | prompt.resume.system, prompt.resume.page, prompt.resume.retry, prompt.resume.tex, prompt.user_instructions, prompt.moddeg_guide, prompt.cover_letter |
 | Rewrite controls | moddeg.levels, moddeg.default, faux.default |
-| Page limit and retries | pages.default, retry.cover_letter.max |
+| Page limit and retries | pages.default, fit.max_passes, fit.max_prune_renders, fit.buffer_lines, fit.cut_margin_chars, fit.cheap_cost_per_pt, retry.cover_letter.max |
 | Background runs | runs.max_live, ui.run_poll, ui.ignored_reply_notice |
-| Layout analysis (MBP) | mbp.tiers, mbp.bullet_overhead, mbp.y_tolerance, mbp.match_threshold, mbp.skip_keys |
+| Layout analysis (MBP) | mbp.tiers, mbp.bullet_overhead, mbp.y_tolerance, mbp.line_gap_factor, mbp.match_threshold, mbp.skip_keys |
 | Rendering toolchain | render.libreoffice_timeout, render.pdflatex |
 | Templates and formats | template.cli, delimiters, sentinel.remove, sentinel.tex_macro, escape.latex, escape.xml, formats.upload |
 | Privacy and placeholders | reserved.keys, reserved.date_format, placeholder.key_rules, placeholder.autoname, cover_letter.marker, sensitive_scan.min_len |
@@ -156,20 +156,21 @@ page-fit edits' job. Any removal must also satisfy the template-derived local
 policy; the page target does not authorize emptying an entry.
 
 ### prompt.resume.retry
-`RETRY_SYSTEM`: the page-fit editor used by the automatic and manual retries
-(`RETRY`). Returns edits only (key enum from `build_retry_schema`).
-`_format_mbp_analysis` and `_format_lengths` build the layout text appended
-to the user prompt. Prioritize one- or two-word tails in bullets and
-paragraphs, then other elements from any tier, using observed n-to-n-1 line
-estimates. No forced minimum deletion or extra one-line margin.
-`CALL_RETRY*` are thin CLI-shape wrappers. First retry: shortening only.
-Later still-overflowing retries: at most one structurally safe bullet
-deletion per pass, enforced locally, with at least one substantive bullet
-retained per entry. Unknown page count cannot authorize removal; retries
-remeasure missing counts and keep them unknown if measurement fails.
-Already-removed keys are not offered for retry/repair edits. The webapp tries
-restoring a newly deleted bullet after
-a fitting candidate and keeps the restoration only if it still fits.
+`RETRY_SYSTEM`: the page-fit editor used by every page-fit pass (`RETRY`).
+Returns edits only. With an edit plan (`page_fit_plan.plan_fit`), the key enum
+from `build_retry_schema` holds only the planned keys (plus, when deletion is
+allowed, removal-only keys that accept nothing but the sentinel), and
+`_format_fit_plan` writes the overflow and the EDIT PLAN; without one,
+`_format_mbp_analysis` writes the unplanned layout text. `_format_lengths`
+follows either. Each planned edit aims to lose exactly one rendered line by
+about its suggested cut. No forced minimum deletion. `CALL_RETRY*` are thin
+CLI-shape wrappers. The automatic run in `/tailor` only shortens; a manual
+retry may delete at most one structurally safe bullet, in its first pass,
+enforced locally, with at least one substantive bullet retained per entry.
+Unknown page count cannot authorize removal; retries remeasure missing
+counts and keep them unknown if measurement fails. Already-removed keys are
+not offered for retry/repair edits. The webapp re-renders after each pass and
+undoes edits the page does not need (`docs/PAGE_FITTING.md`).
 
 ### prompt.resume.keyword_repair
 `KEYWORD_REPAIR_SYSTEM`: after a page-fit edit that fits but removed key
@@ -264,18 +265,49 @@ Webapp page target for both the resume (`pages`) and the cover letter
 (`clPages`). `null` means no limit. Page limits only apply to docx and tex. The
 CLI `--pages` flag has no default (off) on purpose.
 - **Mirror:** the How-to-use text in `DocumentViewer.vue` quotes the value.
-- **Structural, not a knob:** the resume runs one automatic retry inside
-  `/tailor`, then unlimited manual retries through `/retry`. The CLI runs up to
-  two retries (the second asks first unless `-y`). Changing those counts is a
-  code change in `backend/api/routers/tailor.py` / `backend/main.py`.
+- **Structural, not a knob:** the resume runs one automatic page-fit run
+  inside `/tailor` (up to `fit.max_passes` shorten-only passes), then
+  unlimited manual retries through `/retry` (each also up to
+  `fit.max_passes` passes). The CLI runs up to two single-pass retries (the
+  second asks first unless `-y`). Changing that structure is a code change in
+  `backend/api/routers/tailor.py` / `backend/main.py`.
 - **Structural, not a knob:** resume removal policy is derived by
   `resume_entries.py` from recognized DOCX list/literal-bullet structures or
   TeX `\resumeItem` scopes. It counts fixed bullets, rejects unknown/partial
   or TXT deletion, excludes nested DOCX tables, preserves entry content, and
-  limits later page-fit passes
-  to one new deletion. CLI shares these guards; fitting-candidate restoration
-  is webapp-only. See `docs/PAGE_FITTING.md`.
+  limits a manual retry
+  to one new deletion. CLI shares these guards; undoing unneeded edits after
+  a fitting render is webapp-only. See `docs/PAGE_FITTING.md`.
   A partial-token bullet cannot be counted as a fixed survivor.
+
+### fit.max_passes
+Page-fit LLM passes per resume run (`MAX_FIT_PASSES` in
+`backend/api/routers/tailor.py`, 3): plan, edit, render, verify, repeat while
+still over target. Applies to the automatic run in `/tailor` and to each
+manual retry. Higher fits more stubborn overflows at the cost of more
+retry-model calls and renders.
+**Verify:** `python scripts/check_page_fit_policy.py`.
+
+### fit.max_prune_renders
+Renders spent, once the page fits, trying to undo edits one at a time
+(deletions and the biggest cuts first); an undo is kept when its render still
+fits (`MAX_PRUNE_RENDERS` in `tailor.py`, 8). About 3 to 4 s per DOCX render.
+
+### fit.buffer_lines
+Extra lines of savings the planner adds on top of the measured overflow
+(`FIT_BUFFER_LINES` in `page_fit_plan.py`, 0). The overflow estimate already
+ignores free space at the bottom of the last target page, so it leans
+towards more savings; the undo step removes what is not needed.
+
+### fit.cut_margin_chars
+Characters added to each planned edit's estimated cut (`CUT_MARGIN_CHARS`,
+3) so the wrap point actually moves. Shown to the model as "Cut about N
+characters".
+
+### fit.cheap_cost_per_pt
+Characters cut per point saved above which a candidate waits until cheaper
+ones are used up (`CHEAP_COST_PER_PT`, 2.0, about 36 characters for one
+18 pt line). Lower holds back more rewrites for a later pass.
 
 ### retry.cover_letter.max
 Automatic page-fit retries per cover-letter run (total LLM calls = 1 + this).
@@ -334,6 +366,14 @@ observed n-to-n-1 estimate does not use this document-wide capacity.
 ### mbp.y_tolerance
 Points within which text spans count as the same visual line.
 **Also update:** `docs/PAGE_FITTING.md` if it quotes the value.
+
+### mbp.line_gap_factor
+A vertical gap larger than this multiple of the document's line pitch (the
+median line-to-line distance) starts a new element (`LINE_GAP_FACTOR`, 1.35).
+It replaced a fixed 18 pt gap that split every wrapped line of 1.5-spaced
+DOCX templates into separate elements.
+**Verify:** `python scripts/check_visual_line_targets.py` (includes a
+LibreOffice-rendered DOCX fixture with Symbol bullets at 1.5 spacing).
 
 ### mbp.match_threshold
 Minimum `SequenceMatcher` ratio to map rendered text back to a placeholder

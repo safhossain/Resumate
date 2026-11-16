@@ -63,11 +63,11 @@ The first resume call does the content work: it uses your resume, Additional Can
 
 Long postings first pass through a declutter call that removes pay, benefits and application/legal boilerplate while keeping the role and company text. This runs on the resume retry model. Earlier outputs in the same session cache the result for the exact same posting; short postings skip the call, and a failed or suspiciously short result falls back to the raw posting.
 
-After rendering, a resume that exceeds its page target gets one automatic page-fit edit. You can request another edit from the output panel. These calls get the current values, resume skeleton, measured layout, target role/company, tailoring summary and key words to preserve. They do not receive the ACC or job posting. Keys containing `_role` or `_url` are locked during these edits. TXT has no page-limit processing.
+After rendering, a resume that exceeds its page target gets an automatic page-fit run of up to three shortening passes. You can request another run from the output panel. These calls get the current values, resume skeleton, measured layout, target role/company, tailoring summary and key words to preserve. They do not receive the ACC or job posting. Keys containing `_role` or `_url` are locked during these edits. TXT has no page-limit processing.
 
-Page-fit edits first target bullets and paragraphs with only one or two words on their last line. Each multi-line element gets an estimate for shortening it by one rendered line, based on its own measured text. These estimates guide small edits; another render confirms whether they save space. The first retry can only shorten. If the resume still overflows, a later retry may remove at most one known standalone bullet, while leaving at least one substantive bullet in each entry. Unknown layouts, partial bullet selections and bullets inside nested DOCX tables cannot authorize deletion. If a missing page count cannot be measured, deletion stays disabled. The initial tailoring call also guards against blank values, unsafe removals and empty entries.
+Each pass measures how much content sits past the target page and plans the fewest, cheapest edits expected to recover it: usually bullets and paragraphs with only one or two words on their last line, each shortened by about the characters needed to lose one rendered line. The retry model may edit only those planned values. The app re-renders, checks which edits really lost a line, and plans again if it still overflows. Once it fits, it undoes edits one at a time (biggest cuts first) and keeps each undo whose render still fits, so only the edits the page needs survive. The automatic run only shortens. A manual retry may remove at most one known standalone bullet, while leaving at least one substantive bullet in each entry. Unknown layouts, partial bullet selections and bullets inside nested DOCX tables cannot authorize deletion. If a missing page count cannot be measured, deletion stays disabled. The initial tailoring call also guards against blank values, unsafe removals and empty entries.
 
-When a webapp edit fits after removing a bullet, the app tries restoring that bullet and re-renders, keeping the restoration if it still fits. If an edit loses a key word that was present before, an optional repair tries to restore it without lengthening values or deleting content; that repair also has to pass the page check. The app does not force a minimum number of deletions or cut an extra line as a margin.
+If an edit loses a key word that was present before, an optional repair tries to restore it without lengthening values or deleting content; that repair also has to pass the page check. The app does not force a minimum number of deletions or cut an extra line as a margin.
 
 Four model choices are remembered per session:
 
@@ -106,7 +106,7 @@ Terminal 2:
 
 ### Option 2: CLI ONLY
 
-The CLI shares the first-call and page-fit prompts and structural removal guards, but its orchestration has not yet adopted the full webapp rework. It still uses one `--model` for generation and retries and retains an informational pre-render for DOCX/TEX page limits; those baseline metrics are not sent to the first LLM call. Restoring a deleted bullet after a fitting render is webapp-only. Posting declutter, a separate retry-model flag, and keyword preservation/repair in the CLI retry loop remain deferred.
+The CLI shares the first-call and page-fit prompts and structural removal guards, but its orchestration has not yet adopted the full webapp rework. It still uses one `--model` for generation and retries and retains an informational pre-render for DOCX/TEX page limits; those baseline metrics are not sent to the first LLM call. The CLI's page-fit edits use the same edit plan, but the verify loop and undoing unneeded edits are webapp-only. Posting declutter, a separate retry-model flag, and keyword preservation/repair in the CLI retry loop remain deferred.
 
 Default (uses all default flags; LLM default is `claude/opus-5`)
 > python -m backend.main
@@ -191,7 +191,9 @@ python scripts/knobs.py --check
 
 The pipeline smoke check uses synthetic documents and a fake LLM by default.
 The three page-fit checks exercise observed line targets, template-derived
-removal safety, and retry/restoration policy with synthetic inputs.
+removal safety, edit planning, the verify loop and undo policy with synthetic
+inputs; the line-target check also renders a synthetic DOCX through LibreOffice
+when it is on PATH.
 Add `--live` for a bounded run of at most eight real provider calls; this needs
 API keys. The frontend persistence check requires Node 22+ for its test runner
 (the app still requires Node 18+). Run `npx vue-tsc -b` inside

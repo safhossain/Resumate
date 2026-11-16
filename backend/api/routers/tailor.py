@@ -15,7 +15,9 @@ from fastapi import APIRouter, HTTPException
 from backend.constants import REMOVE_SENTINEL
 from backend.llm_integration.AI_API.api_scripts.api_gateway import canonical_model_key, model_tier
 from backend.llm_integration.AI_API.api_scripts.contracts import LLM_I, MOD_DEG
-from backend.llm_integration.LLM_CALL import CALL, DEFAULT_MODEL, KEYWORD_REPAIR, MODELS, RETRY
+from backend.llm_integration.LLM_CALL import (
+    CALL, DEFAULT_MODEL, KEYWORD_REPAIR, MODELS, RETRY, is_locked_key,
+)
 from backend.llm_integration.output_checks import (
     clean_keywords,
     dropped_keywords,
@@ -36,6 +38,7 @@ from backend.parsers_and_generators.brace_utils import (
 from backend.parsers_and_generators.file_type_docx import DOCXf
 from backend.parsers_and_generators.file_type_tex_j2 import J2f
 from backend.parsers_and_generators.file_type_txt_j2 import TXTf
+from backend.parsers_and_generators.page_fit_plan import plan_fit
 from backend.parsers_and_generators.resume_entries import build_removal_policy
 from backend.sensitive_scan import scrub_acc
 
@@ -541,6 +544,24 @@ def output_insights(output_info: dict) -> dict:
     }
 
 
+# KNOB fit.max_passes: page-fit LLM passes per run (the automatic edit in /tailor and each manual retry)
+MAX_FIT_PASSES = 3
+# KNOB fit.max_prune_renders: renders spent trying to undo edits once the page fits
+MAX_PRUNE_RENDERS = 8
+
+
+def _editable_keys(fields: dict) -> list[str]:
+    """Keys a page-fit pass may shorten: not locked, not empty, not removed."""
+    return [k for k, v in fields.items()
+            if not is_locked_key(k) and isinstance(v, str) and v.strip()
+            and REMOVE_SENTINEL not in v]
+
+
+def _info_lost(before: str, after: str) -> tuple[int, int]:
+    """Sort key for undoing edits: deletions first, then the biggest cuts."""
+    return (1 if after == REMOVE_SENTINEL else 0, len(before or "") - len(after or ""))
+
+
 def _page_fit_edit(
     ctx: runs.RunContext,
     *,
@@ -565,73 +586,145 @@ def _page_fit_edit(
     additional_instructions: str,
     final_instructions: str,
 ) -> dict:
-    """One page-fit edit (analysis, RETRY call, render, page check), followed
-    by a key-word repair when the edit fit the page but trimmed key words away.
+    """Fit the page with as few edits as possible (see docs/PAGE_FITTING.md).
 
-    The repair (one small call, every changed value capped at its current
-    length) is kept only if its render still fits; otherwise the plain edit
-    stands. Returns ``{fields, output_path, pi, summary, keywords_dropped}``.
+    1. Up to ``MAX_FIT_PASSES`` passes: measure the layout, plan the cheapest
+       one-line edits that should recover the overflow (``plan_fit``), have
+       RETRY shorten exactly those keys, render, re-measure. Each pass checks
+       which planned edits really lost a line; misses are planned again with a
+       note, successes are not planned twice. Passes stop once it fits.
+       Deletion is offered only in the first pass of a manual retry
+       (*attempt* > 1), and RETRY's guards still apply.
+    2. Once it fits, undo edits one at a time (deletions and the biggest cuts
+       first) and keep each undo whose render still fits, so only the edits
+       the page actually needs survive.
+    3. Key-word repair when the fitting result trimmed key words away; kept
+       only if its render still fits.
+
+    Returns ``{fields, output_path, pi, summary, keywords_dropped, passes}``.
     """
-    ctx.checkpoint("Analyzing layout for the page-fit edit")
-    mbp = analyze_for(_handler_class(fmt), rendered_path, fields_before)
     removal_policy = build_removal_policy(template_path, fmt, fields_before)
-    ctx.checkpoint(f"Page-fit edit: calling {model}", llm=True)
-    resp = _llm_or_502(
-        label, RETRY,
-        placeholders=fields_before,
-        resume_skeleton=full_resume,
-        actual_pages=pi["page_count"],
-        target_pages=pages,
-        last_page_fill_pct=pi["last_page_fill_pct"],
-        mbp_analysis=mbp,
-        removal_policy=removal_policy,
-        attempt=attempt,
-        target=target,
-        content_brief=content_brief,
-        keywords=keywords,
-        mod_deg=mod_deg,
-        file_format=fmt,
-        model=model,
-        additional_instructions=additional_instructions,
-        final_instructions=final_instructions,
-    )
-    ctx.checkpoint("Rendering page-fit edit")
-    new_fields = resp["placeholders"]
-    if fmt == "tex":
-        new_fields = _normalize_tex_values(new_fields, original_fields)
-    output_path = _render_or_500(
-        _handler_for(fmt, template_path, out_dir),
-        build_context(new_fields, sensitive_fields), metadata, "page-fit edit",
-    )
-    ctx.checkpoint("Checking page count")
-    new_pi = _check_pages(output_path, fmt)
-    summary = resp.get("changes_summary", "")
+    handler_cls = _handler_class(fmt)
+    base_suffix = metadata.get("suffix", "")
+    fields, output_path, cur_pi = fields_before, rendered_path, pi
+    summaries: list[str] = []
+    shortened: set[str] = set()       # keys that lost a line during this run
+    notes: dict[str, str] = {}        # per-key hints for the next plan
+    last_planned: dict[str, int] = {}  # key -> line count when it was planned
+    passes = 0
 
-    # A deletion can overshoot the page target when other edits saved enough.
-    # Try restoring its prior evidence; retain only a verified fitting render.
-    # RETRY permits at most one new deletion, so this costs at most one render.
-    deleted = [k for k, v in new_fields.items()
-               if v == REMOVE_SENTINEL and fields_before.get(k) != REMOVE_SENTINEL]
-    if new_pi and new_pi["page_count"] <= pages:
-        for index, key in enumerate(deleted):
-            ctx.checkpoint("Checking whether a removed bullet can be kept")
-            restored_fields = {**new_fields, key: fields_before[key]}
+    def fits(info) -> bool:
+        return bool(info) and info.get("page_count") is not None and info["page_count"] <= pages
+
+    for n in range(1, MAX_FIT_PASSES + 1):
+        if fits(cur_pi) or (n > 1 and not cur_pi):
+            break
+        ctx.checkpoint(f"Page-fit pass {n}: analyzing layout")
+        mbp = analyze_for(handler_cls, output_path, fields)
+        if mbp is None and n > 1:
+            break  # without a measurement a further pass would be blind
+        if mbp is not None and last_planned:
+            lines_now = {d.key: d.visual_line_count for d in mbp.mbp_details}
+            for key, before in last_planned.items():
+                if fields.get(key) == REMOVE_SENTINEL:
+                    continue
+                if lines_now.get(key, 1) >= before:
+                    notes[key] = (f"An earlier edit shortened it to {len(fields[key])} characters "
+                                  f"but it still wraps to {lines_now[key]} lines.")
+                else:
+                    shortened.add(key)
+                    notes.pop(key, None)
+        editable = _editable_keys(fields)
+        page_count = cur_pi.get("page_count") if cur_pi else None
+        plan = plan_fit(mbp, pages_now=page_count, target_pages=pages, editable=editable,
+                        exclude=shortened, notes=notes)
+        if plan is not None and not plan.selected:
+            # Every untouched candidate is used up: allow a second line off one.
+            plan = plan_fit(mbp, pages_now=page_count, target_pages=pages,
+                            editable=editable, notes=notes)
+        if n > 1 and (plan is None or not plan.selected):
+            break
+        planned_lines = {e.key: e.lines_now for e in plan.selected} if plan else {}
+
+        ctx.checkpoint(f"Page-fit pass {n} of up to {MAX_FIT_PASSES}: calling {model}", llm=True)
+        resp = _llm_or_502(
+            label, RETRY,
+            placeholders=fields,
+            resume_skeleton=full_resume,
+            actual_pages=page_count,
+            target_pages=pages,
+            last_page_fill_pct=(cur_pi or {}).get("last_page_fill_pct", 0.5),
+            mbp_analysis=mbp,
+            removal_policy=removal_policy,
+            attempt=attempt + n - 1,
+            plan=plan,
+            allow_removals=attempt > 1 and n == 1,
+            target=target,
+            content_brief=content_brief,
+            keywords=keywords,
+            mod_deg=mod_deg,
+            file_format=fmt,
+            model=model,
+            additional_instructions=additional_instructions,
+            final_instructions=final_instructions,
+        )
+        passes = n
+        if resp.get("changes_summary"):
+            summaries.append(resp["changes_summary"])
+        if not resp["edits"]:
+            break
+        new_fields = resp["placeholders"]
+        if fmt == "tex":
+            new_fields = _normalize_tex_values(new_fields, original_fields)
+        ctx.checkpoint(f"Page-fit pass {n}: rendering")
+        suffix = base_suffix if n == 1 else f"{base_suffix}_p{n}"
+        output_path = _render_or_500(
+            _handler_for(fmt, template_path, out_dir),
+            build_context(new_fields, sensitive_fields),
+            {**metadata, "suffix": suffix}, "page-fit edit",
+        )
+        ctx.checkpoint("Checking page count")
+        cur_pi = _check_pages(output_path, fmt)
+        # Planned keys this pass actually changed: checked by the next analysis.
+        last_planned = {k: lines for k, lines in planned_lines.items()
+                        if new_fields.get(k) != fields.get(k)}
+        fields = new_fields
+
+    if len(summaries) > 1:
+        summary = " ".join(f"Pass {i}: {text}" for i, text in enumerate(summaries, start=1))
+    else:
+        summary = summaries[0] if summaries else ""
+
+    # Undo edits the page does not need. Deletions and the biggest cuts are
+    # tried first, since they lose the most; each undo is kept only when its
+    # render still fits.
+    if fits(cur_pi):
+        changed = sorted(
+            (k for k, v in fields.items() if v != fields_before.get(k) and k in fields_before),
+            key=lambda k: _info_lost(fields_before[k], fields[k]), reverse=True,
+        )[:MAX_PRUNE_RENDERS]
+        kept: list[str] = []
+        for index, key in enumerate(changed, start=1):
+            ctx.checkpoint(f"Checking whether edit {index} of {len(changed)} is needed")
+            trial = {**fields, key: fields_before[key]}
             try:
-                restored_path = _handler_for(fmt, template_path, out_dir).post_llm_process(
-                    build_context(restored_fields, sensitive_fields),
-                    metadata={**metadata, "suffix": f"{metadata.get('suffix', '')}_restore{index + 1}"},
+                trial_path = _handler_for(fmt, template_path, out_dir).post_llm_process(
+                    build_context(trial, sensitive_fields),
+                    metadata={**metadata, "suffix": f"{base_suffix}_restore{index}"},
                 )
-                ctx.checkpoint("Checking page count with the bullet restored")
-                restored_pi = _check_pages(restored_path, fmt)
-            except Exception as exc:  # optional restoration keeps the known render on failure
-                print(f"BULLET RESTORATION FAILED [{label}]: {exc}")
+                trial_pi = _check_pages(trial_path, fmt)
+            except Exception as exc:  # optional step: a failure keeps the fitting render
+                print(f"EDIT UNDO FAILED [{label}] {key}: {exc}")
                 continue
-            if restored_pi and restored_pi["page_count"] <= pages:
-                new_fields, output_path, new_pi = restored_fields, restored_path, restored_pi
-                summary = (summary + f" Kept {key} after rendering confirmed it still fits.").strip()
+            if fits(trial_pi):
+                fields, output_path, cur_pi = trial, trial_path, trial_pi
+                kept.append(key)
+        if kept:
+            summary = (summary + " Kept the original text for " + ", ".join(kept)
+                       + " after rendering confirmed the page still fits without those edits.").strip()
 
-    lost = dropped_keywords(keywords, fields_before, new_fields) if keywords else []
-    if lost and new_pi and new_pi["page_count"] <= pages:
+    lost = dropped_keywords(keywords, fields_before, fields) if keywords else []
+    if lost and fits(cur_pi):
         mentions = {
             k: v for k, v in fields_before.items()
             if isinstance(v, str) and keyword_coverage(lost, {k: v})[0]
@@ -639,7 +732,7 @@ def _page_fit_edit(
         ctx.checkpoint(f"Restoring key words: calling {model}", llm=True)
         try:
             rep = KEYWORD_REPAIR(
-                placeholders=new_fields, missing_keywords=lost,
+                placeholders=fields, missing_keywords=lost,
                 previous_mentions=mentions, file_format=fmt, model=model,
             )
         except Exception as exc:  # optional step: a failure keeps the plain edit
@@ -653,25 +746,26 @@ def _page_fit_edit(
             try:
                 rep_path = _handler_for(fmt, template_path, out_dir).post_llm_process(
                     build_context(rep_fields, sensitive_fields),
-                    metadata={**metadata, "suffix": f"{metadata.get('suffix', '')}_kw"},
+                    metadata={**metadata, "suffix": f"{base_suffix}_kw"},
                 )
             except RuntimeError as exc:
                 print(f"KEYWORD REPAIR RENDER FAILED [{label}]: {exc}")
                 rep_path = None
             rep_pi = _check_pages(rep_path, fmt) if rep_path else None
-            if rep_pi and rep_pi["page_count"] <= pages:
+            if fits(rep_pi):
                 still_lost = dropped_keywords(lost, fields_before, rep_fields)
                 restored = [k for k in lost if k not in still_lost]
-                new_fields, output_path, new_pi = rep_fields, rep_path, rep_pi
+                fields, output_path, cur_pi = rep_fields, rep_path, rep_pi
                 if restored:
                     summary = (summary + f" Key words restored afterwards: {', '.join(restored)}.").strip()
 
     return {
-        "fields": new_fields,
+        "fields": fields,
         "output_path": output_path,
-        "pi": new_pi,
+        "pi": cur_pi,
         "summary": summary,
-        "keywords_dropped": dropped_keywords(keywords, fields_before, new_fields) if keywords else [],
+        "keywords_dropped": dropped_keywords(keywords, fields_before, fields) if keywords else [],
+        "passes": passes,
     }
 
 

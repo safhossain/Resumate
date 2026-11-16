@@ -57,8 +57,9 @@ backend/
                              contracts.py (LLM_I, LLM_O, RETRY_O, MOD_DEG)
   parsers_and_generators/    file-type handlers, jinja2_render, tex_to_pdf,
                              escaping, page_count_docx, page_info,
-                             visual_lines (MBP), resume_entries (removal
-                             policy), brace_utils, docx_structure
+                             visual_lines (MBP), page_fit_plan (edit
+                             planning), resume_entries (removal policy),
+                             brace_utils, docx_structure
   api/                       FastAPI webapp (below)
   sessions/                  per-session state (gitignored)
 frontend/resumate-webapp/    Vue 3 + Pinia + Tailwind
@@ -102,7 +103,8 @@ posting -> declutter (retry model; cached per raw posting; raw on failure)
   -> CALL: all content work, soft one-line page target
   -> {placeholders, key_words_identified, changes_summary}
   -> local guards (typography, removals) -> render -> page check
-  -> over target: RETRY page-fit edits (see docs/PAGE_FITTING.md)
+  -> over target: planned RETRY passes, verified by render, then undo
+     unneeded edits (see docs/PAGE_FITTING.md)
   -> optional KEYWORD_REPAIR when an edit fits but dropped key words
 ```
 
@@ -120,10 +122,14 @@ posting -> declutter (retry model; cached per raw posting; raw on failure)
   most important first) and `changes_summary`. `changes_made` is no longer
   produced; older outputs still carry it and the UI shows it as legacy text.
 - **Page-fit edits** (`RETRY`): no ACC, no posting. They get the resume
-  skeleton, current editable values, locked values (`_role` / `_url` keys),
-  target (role at company), the first call's summary, the key words to keep,
-  the removal policy and the rendered layout analysis. They return
-  `{key, value}` edits (keys from an enum) merged locally.
+  skeleton, the values they may edit, the rest as read-only context
+  (`_role` / `_url` keys are never editable), target (role at company), the
+  first call's summary, the key words to keep, the removal policy and the
+  rendered layout analysis with an edit plan (`page_fit_plan.plan_fit`: the
+  fewest, cheapest one-line edits for the measured overflow). They return
+  `{key, value}` edits (keys from an enum of the planned keys) merged
+  locally. The webapp runs up to 3 passes per run (plan, edit, render,
+  verify), then undoes edits the page does not need.
 - **Key-word repair** (`KEYWORD_REPAIR`): puts back key words an edit
   trimmed away; any edit longer than the current value is dropped; cannot
   delete; kept only if the re-render still fits.

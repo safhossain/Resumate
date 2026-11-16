@@ -215,7 +215,11 @@ def main():
             stack.enter_context(patch.object(module, "ask_json", transport))
         stack.enter_context(patch.object(cover_letter, "load_voice_guide", lambda: (guide, "default")))
         if not args.live:
-            page_counts = iter((2, 1, 1, 1, 2, 1))
+            # Tailor: initial render 2 pages, page-fit pass fits (1), undoing the
+            # edit overflows again (2) so it is kept, key-word repair fits (1).
+            # The manual retry then starts from a fitting output; the cached
+            # re-tailor at the end fits at once (1).
+            page_counts = iter((2, 1, 2, 1, 1))
             stack.enter_context(patch.object(tailor, "_check_pages", lambda *_: {"page_count": next(page_counts), "last_page_fill_pct": 0.6}))
             stack.enter_context(patch.object(tailor, "analyze_for", lambda *_: None))
             cl_counts = iter((2, 2, 1))
@@ -244,14 +248,17 @@ def main():
             assert initial["declutter_status"] == "decluttered" and not initial["render_error"]
             if not args.live:
                 assert initial["retry_number"] == 1 and not initial["keywords_missing"]
+            calls_before_manual = len(transport.calls)
             manual = wait_run(client, client.post("/api/retry", json={"session_id": sid, "output_id": initial["output_id"], "retry_model": prefs["resume_retry"]}))
             record = session_store.get_output(sid, manual["output_id"])
             assert record["mod_fields"]["job_role"] == session_store.get_output(sid, initial["output_id"])["mod_fields"]["job_role"]
             rendered = Document(record["file_path"])
             assert UPDATED_NAME in "\n".join(p.text for p in rendered.paragraphs)
             if not args.live:
-                assert manual["keywords_missing"] == ["Python"], "Overflowing keyword repair should be rejected"
-                assert record["mod_fields"]["bullet"] == "Built automated release tools."
+                assert session_store.get_output(sid, initial["output_id"])["mod_fields"]["bullet"] == "Built Python release tools."
+                assert len(transport.calls) == calls_before_manual, "A fitting output needs no page-fit call"
+                assert manual["page_info"]["within_target"] and not manual["keywords_missing"]
+                assert record["mod_fields"]["bullet"] == "Built Python release tools."
             seed_cover_letter(client, sid)
             letter = wait_run(client, client.post("/api/cover-letter/generate", json={"session_id": sid,
                 "output_id": manual["output_id"], "model": prefs["cl"], "retry_model": prefs["cl_retry"],

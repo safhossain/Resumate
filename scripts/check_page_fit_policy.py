@@ -19,6 +19,7 @@ if str(ROOT) not in sys.path:
 from backend.constants import REMOVE_SENTINEL
 from backend.llm_integration import LLM_CALL as llm
 from backend.api.routers import tailor
+from backend.parsers_and_generators.page_fit_plan import CUT_MARGIN_CHARS, plan_fit
 from backend.parsers_and_generators.resume_entries import build_removal_policy
 from backend.parsers_and_generators.visual_lines import MbpAnalysis, MbpDetail
 
@@ -188,6 +189,170 @@ class PageFitChecks(unittest.TestCase):
                 self.assertEqual(contexts[result["output_path"]]["first"], expected)
                 self.assertEqual(result["pi"]["page_count"], 1)
                 self.assertEqual(len(renders), len(set(renders)), "Trial render overwrote accepted file")
+
+
+def _detail(key, value, *, lines=2, words=1, cut=6, pitch=18.0):
+    return MbpDetail(key, value, "bullet", lines, .1, 6, "tail.", len(value), 80, 0, "A",
+                     words, lines - 1, len(value) - cut, cut, pitch)
+
+
+def _analysis(details, *, overflow_lines, pitch=18.0):
+    """Synthetic analysis whose overflow is *overflow_lines* lines past page 1."""
+    extents = [(30.0, 700.0)]
+    if overflow_lines > 0:
+        extents.append((30.0, 30.0 + pitch * (overflow_lines - 1)))
+    return MbpAnalysis(details, 80, 95, 40, max(0, overflow_lines), 450,
+                       line_pitch=pitch, page_extents=extents)
+
+
+class PlannerChecks(unittest.TestCase):
+    def test_plans_fewest_cheapest_edits_and_holds_back_expensive_rewrites(self):
+        details = [
+            _detail("big_rewrite", "x" * 300, words=16, cut=90),
+            _detail("tail_a", "x" * 200, cut=6),
+            _detail("tail_b", "x" * 200, cut=8),
+            _detail("skills", "x" * 100, cut=5, pitch=12.0),
+            _detail("tail_c", "x" * 200, cut=20),
+        ]
+        plan = plan_fit(_analysis(details, overflow_lines=2), pages_now=2, target_pages=1)
+        self.assertEqual(plan.keys, ["tail_a", "tail_b"])
+        self.assertEqual(plan.selected[0].suggested_cut, 6 + CUT_MARGIN_CHARS)
+        self.assertIn("big_rewrite", [e.key for e in plan.reserve])
+        # Cheap candidates run out before the overflow is covered: still no
+        # expensive rewrite in this pass; the next render decides.
+        plan = plan_fit(_analysis(details, overflow_lines=9), pages_now=2, target_pages=1)
+        self.assertNotIn("big_rewrite", plan.keys)
+        self.assertEqual(set(plan.keys), {"tail_a", "tail_b", "skills", "tail_c"})
+        self.assertFalse(plan.reachable)
+        # Only expensive candidates left: they are planned.
+        plan = plan_fit(_analysis(details, overflow_lines=1), pages_now=2, target_pages=1,
+                        exclude={"tail_a", "tail_b", "skills", "tail_c"})
+        self.assertEqual(plan.keys, ["big_rewrite"])
+
+    def test_fitting_or_unmeasured_pages(self):
+        details = [_detail("tail_a", "x" * 200), _detail("long_tail", "x" * 200, words=5, cut=30)]
+        fitting = plan_fit(_analysis(details, overflow_lines=0), pages_now=1, target_pages=1)
+        self.assertEqual(fitting.keys, [])
+        unknown = plan_fit(_analysis(details, overflow_lines=2), pages_now=None, target_pages=1)
+        self.assertIsNone(unknown.required_pt)
+        self.assertEqual(unknown.keys, ["tail_a"])
+        self.assertIsNone(plan_fit(None, pages_now=2, target_pages=1))
+
+
+class PlannedRetryChecks(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="resumate-fit-plan-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.template = self.root / "resume.tex.j2"
+        self.template.write_text(TEMPLATE, encoding="utf-8")
+        self.policy = build_removal_policy(self.template, "tex", VALUES)
+
+    def test_retry_edits_only_planned_keys(self):
+        analysis = _analysis([_detail("first", VALUES["first"]), _detail("second", VALUES["second"])],
+                             overflow_lines=1)
+        response = {"edits": [{"key": "first", "value": "Built Python release tooling."},
+                              {"key": "third", "value": "Unplanned rewrite."},
+                              {"key": "second", "value": REMOVE_SENTINEL}],
+                    "changes_summary": "Shortened one bullet."}
+        with patch.object(llm, "ask_json", return_value=response) as ask:
+            result = llm.RETRY(
+                placeholders=VALUES, resume_skeleton=TEMPLATE, actual_pages=2, target_pages=1,
+                last_page_fill_pct=.2, mbp_analysis=analysis, removal_policy=self.policy,
+                attempt=2, allow_removals=True, file_format="tex",
+            )
+        self.assertEqual(result["planned_keys"], ["first"])
+        enum = ask.call_args.args[2]["properties"]["edits"]["items"]["properties"]["key"]["enum"]
+        self.assertEqual(enum[0], "first")
+        self.assertNotIn("job_role", enum)
+        body, _ = json.JSONDecoder().raw_decode(ask.call_args.args[1])
+        self.assertEqual(list(body["placeholders"]), ["first"])
+        self.assertIn("second", body["read_only"])
+        self.assertIn("EDIT PLAN", ask.call_args.args[1])
+        # Planned key shortened; unplanned rewrite ignored; a removal-only key
+        # may take the sentinel (deletion allowed in this pass).
+        self.assertEqual(result["placeholders"]["first"], "Built Python release tooling.")
+        self.assertEqual(result["placeholders"]["third"], VALUES["third"])
+        self.assertEqual(result["placeholders"]["second"], REMOVE_SENTINEL)
+
+    def _run_fit(self, *, needed_lines, reported_lines, replies):
+        """Run _page_fit_edit against a synthetic layout: a value wraps to two
+        lines above 40 characters, and the page fits once *needed_lines*
+        values are one line. The analysis reports *reported_lines* of overflow."""
+        contexts, prompts = {}, []
+
+        def saved(values):
+            return sum(len(values[k]) <= 40 for k in ("first", "second", "third"))
+
+        class Handler:
+            def post_llm_process(inner, context, metadata):
+                path = self.root / ("out" + metadata.get("suffix", "") + ".pdf")
+                contexts[path] = dict(context)
+                return path
+
+        def pages(path, _fmt):
+            return {"page_count": 1 if saved(contexts[path]) >= needed_lines else 2,
+                    "last_page_fill_pct": .3}
+
+        def analyze(_cls, path, fields):
+            values = contexts.get(path, fields)
+            remaining = max(0, reported_lines - saved(values))
+            details = [_detail(k, values[k]) for k in ("first", "second", "third") if len(values[k]) > 40]
+            return _analysis(details, overflow_lines=remaining)
+
+        def ask_json(model, prompt, schema, system=None, effort=None):
+            prompts.append(prompt)
+            return replies.pop(0)
+
+        class Context:
+            def checkpoint(inner, *args, **kwargs):
+                pass
+
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(tailor, "analyze_for", side_effect=analyze))
+            stack.enter_context(patch.object(tailor, "_handler_for", return_value=Handler()))
+            stack.enter_context(patch.object(tailor, "_check_pages", side_effect=pages))
+            stack.enter_context(patch.object(llm, "ask_json", side_effect=ask_json))
+            before = self.root / "before.pdf"
+            contexts[before] = dict(VALUES)
+            result = tailor._page_fit_edit(
+                Context(), label="synthetic", rendered_path=before,
+                fields_before=VALUES, original_fields=VALUES, sensitive_fields={},
+                full_resume=TEMPLATE, fmt="tex", template_path=self.template,
+                out_dir=self.root, metadata={"suffix": "_retry"},
+                pi={"page_count": 2, "last_page_fill_pct": .2}, pages=1, attempt=1,
+                target="Engineer", content_brief="Release tooling", keywords=[],
+                mod_deg="low", model=llm.DEFAULT_MODEL,
+                additional_instructions="", final_instructions="",
+            )
+        return result, prompts
+
+    def test_second_pass_replans_an_edit_that_did_not_drop_a_line(self):
+        result, prompts = self._run_fit(needed_lines=2, reported_lines=2, replies=[
+            {"edits": [{"key": "first", "value": "Built Python release tooling."},
+                       {"key": "second", "value": "Documented release procedures for engineering."}],
+             "changes_summary": "Shortened two bullets."},
+            {"edits": [{"key": "second", "value": "Documented release procedures."}],
+             "changes_summary": "Shortened the second bullet further."},
+        ])
+        self.assertEqual(result["passes"], 2)
+        self.assertEqual(result["pi"]["page_count"], 1)
+        self.assertIn("Note: An earlier edit shortened it", prompts[1])
+        body, _ = json.JSONDecoder().raw_decode(prompts[1])
+        self.assertEqual(list(body["placeholders"]), ["second"], "first already lost its line")
+        self.assertEqual(result["fields"]["third"], VALUES["third"])
+
+    def test_unneeded_edits_are_undone_biggest_cut_first(self):
+        result, _ = self._run_fit(needed_lines=1, reported_lines=2, replies=[
+            {"edits": [{"key": "first", "value": "Built release tooling."},
+                       {"key": "second", "value": "Documented release procedures."}],
+             "changes_summary": "Shortened two bullets."},
+        ])
+        self.assertEqual(result["passes"], 1)
+        self.assertEqual(result["pi"]["page_count"], 1)
+        self.assertEqual(result["fields"]["first"], VALUES["first"], "bigger cut undone")
+        self.assertEqual(result["fields"]["second"], "Documented release procedures.")
+        self.assertIn("Kept the original text for first", result["summary"])
 
 
 if __name__ == "__main__":

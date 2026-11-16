@@ -66,6 +66,8 @@ backend/
                            (viewer offsets, template tokens, LLM text)
                            resume_entries.py = template-derived bullet groups
                            and removal guards shared by CLI + webapp
+                           page_fit_plan.py = fewest, cheapest one-line
+                           edits for a measured page overflow
   api/
     main.py                FastAPI app, CORS, /api/health, static sessions
     models.py              Pydantic request/response models
@@ -120,7 +122,7 @@ python -m backend.main -h           # CLI help; `examples` prints usage examples
   - `python scripts/check_visual_line_targets.py`,
     `python scripts/check_resume_entries.py`, and
     `python scripts/check_page_fit_policy.py` exercise observed line targets,
-    structural removal guards and conservative retry/restoration behavior.
+    structural removal guards, edit planning, the verify loop and undo step.
   - `python -m backend.main ... -o stream` prints the raw LLM reply without
     writing files.
   - `python -m backend.main -n -f tex` renders without calling the LLM.
@@ -180,15 +182,18 @@ for recorded results and coverage limits.
   `guard_removals`: use actual template structure and entry groups, counting
   fixed bullets too; partial-token bullets cannot count as fixed survivors.
   Unknown/partial structures, nested DOCX tables and TXT cannot delete. The
-  initial `CALL` guards blanks, illegal sentinels and empty entries. The first
-  retry cannot delete; later retries may remove at most one safe standalone
-  bullet per pass only while over target, retaining at least one substantive
-  bullet in each entry (the prompt prefers two for recent/relevant entries).
-  Missing prior page counts are remeasured; if still unavailable, no deletion
-  is authorized. Already-removed keys are excluded from retry/repair edits.
-  Keyword repair cannot delete. The webapp re-renders fitting candidates with
-  newly deleted bullets restored and keeps a restoration only if it still
-  fits. CLI shares the policy and prompts, but not that restoration step.
+  initial `CALL` guards blanks, illegal sentinels and empty entries.
+  `page_fit_plan.plan_fit` picks the fewest, cheapest one-line edits for the
+  measured overflow; `RETRY` may edit only planned keys (schema enum). The
+  webapp runs up to 3 passes per run (plan, edit, render, verify), then undoes
+  edits one at a time and keeps each undo that still fits. The automatic run
+  in `/tailor` cannot delete; a manual retry may remove at most one safe
+  standalone bullet, in its first pass, only while over target, retaining at
+  least one substantive bullet in each entry (the prompt prefers two for
+  recent/relevant entries). Missing prior page counts are remeasured; if
+  still unavailable, no deletion is authorized. Already-removed keys are
+  excluded from retry/repair edits. Keyword repair cannot delete. CLI shares
+  the policy, plan and prompts, but not the verify loop or undo step.
 - **Prompt string rules.** Prompts are plain strings; slots are `@@NAME@@`
   markers filled with `.replace()`, so braces need no doubling.
   `mod_deg_examples.py` must contain no braces at all. Prompts forbid em/en
