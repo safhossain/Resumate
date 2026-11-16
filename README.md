@@ -76,7 +76,7 @@ Four model choices are remembered per session:
 
 **Additional Instructions** are saved with the session and apply to resume generation and page-fit edits. **Final Instructions** apply to those resume calls too, take precedence when they conflict, and are cleared when you switch sessions. The cover letter has its own saved **Cover letter instructions** box. Sensitive placeholder values you edit are also saved with the session and filled in locally. Known sensitive values in the ACC are replaced with `[KEY]` markers before an LLM call.
 
-**Default settings** beside **Faux** clears Job Posting, Final Instructions, and saved Cover Letter Instructions and restores the model choices and tailoring controls to their defaults. **Reset session** beside **Quick label** clears those same fields and restores just Mod Deg and Faux. Each action can remember its confirmation for that session in this browser for 10 days.
+**Default settings** beside **Faux** clears Job Posting, Final Instructions, and saved Cover Letter Instructions and restores the model choices and tailoring controls to their defaults. **Reset session** beside **Quick label** closes the Output pane, clears those same fields, and restores just Mod Deg and Faux. Each action can remember its confirmation for that session in this browser for 10 days.
 
 **Auto-Generate Cover Letter** starts checked and remembers your choice per session. **Default settings** checks it again.
 
@@ -129,13 +129,18 @@ For adaptive-thinking Claude models, call-specific effort is medium for resume t
 | `openai/gpt-6-astra` | OpenAI | flagship |
 | `openai/gpt-5.6-terra` | OpenAI | medium |
 | `openai/gpt-5.6-luna` | OpenAI | light |
-| `gemini/gemini-3.1-pro` | Gemini | flagship |
-| `gemini/gemini-3.8-flash` | Gemini | light |
+| `gemini/gemini-4-carbon` | Gemini | flagship |
+| `gemini/gemini-4-argon` | Gemini | efficient reasoning |
+| `gemini/gemini-4-hydrogen` | Gemini | light |
 | `deepseek/v4-pro` | DeepSeek | flagship |
-| `deepseek/flash` | DeepSeek | light |
+| `deepseek/v4.1-flash` | DeepSeek | light (V4.1 Flash 1017 via `deepseek-flash`) |
 | `xai/grok-4.6` | xAI | flagship |
 | `xai/grok-4.3` | xAI | light |
 | `kimi/k2.6` | Moonshot / Kimi | light |
+
+Saved Gemini 3.1 Pro choices open as Gemini 4 Carbon, and saved Gemini 3.8
+Flash choices open as Gemini 4 Hydrogen. The old CLI keys still work as
+aliases, including `deepseek/flash` for `deepseek/v4.1-flash`.
 
 #### Examples:
 
@@ -146,13 +151,13 @@ For adaptive-thinking Claude models, call-specific effort is medium for resume t
 > python -m backend.main -m claude/sonnet-5 -p posting_4.txt
 
 3. High modification degree + faux skills
-> python -m backend.main -m deepseek/flash -p posting_2.txt --moddeg high --faux
+> python -m backend.main -m deepseek/v4.1-flash -p posting_2.txt --moddeg high --faux
 
 4. Render as LaTeX/PDF
 > python -m backend.main -m claude/sonnet-5 -p posting_4.txt -f tex
 
 5. Limit to 1 page (retries automatically if exceeded)
-> python -m backend.main -m deepseek/flash -p posting_2.txt --pages 1
+> python -m backend.main -m deepseek/v4.1-flash -p posting_2.txt --pages 1
 
 6. 1-page limit, auto-confirm second retry without prompting
 > python -m backend.main -m claude/sonnet-5 -p posting_1.txt -f tex --pages 1 -y

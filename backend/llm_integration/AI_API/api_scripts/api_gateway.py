@@ -16,7 +16,7 @@ from .contracts import LLM_I, LLM_O
 # KNOB-MIRROR env.file: CLI path: finds AI_API/.env by walking up from this file
 load_dotenv()
 
-# Official token prices ($ / 1M tokens) as of 2026-09-20. Tiers are relative
+# Published token prices ($ / 1M tokens). Tiers are relative
 # WITHIN a provider (flagship=high, mid=medium, cheap=light). Headline rates:
 # short-context / standard / peak cache-miss. Recheck the URL if prices drift.
 #
@@ -28,10 +28,11 @@ load_dotenv()
 # openai/gpt-6-astra      $10     $50     https://developers.openai.com/api/docs/models
 # openai/gpt-5.6-terra    $2      $12     https://developers.openai.com/api/docs/models
 # openai/gpt-5.6-luna     $0.20   $1.20   https://developers.openai.com/api/docs/models
-# gemini/gemini-3.1-pro   $2      $12     https://ai.google.dev/gemini-api/docs/pricing  (<=200k)
-# gemini/gemini-3.8-flash $0.75   $3.75   https://ai.google.dev/gemini-api/docs/pricing  (promo thru 2026-12-31)
+# gemini/gemini-4-carbon   $2      $10     https://ai.google.dev/gemini-api/docs/pricing  ($4/$20 from 2026-12-01)
+# gemini/gemini-4-argon    $2      $10     https://ai.google.dev/gemini-api/docs/pricing  ($4/$20 from 2026-12-01)
+# gemini/gemini-4-hydrogen $1.50   $7.50   https://ai.google.dev/gemini-api/docs/pricing
 # deepseek/v4-pro         $1.32   $3.96   https://api-docs.deepseek.com/quick_start/pricing  (peak, cache miss)
-# deepseek/flash          $0.30   $1.20   https://api-docs.deepseek.com/quick_start/pricing  (peak, cache miss)
+# deepseek/v4.1-flash     $0.30   $1.20   https://api-docs.deepseek.com/quick_start/pricing  (V4.1-Flash-1017, peak cache miss)
 # xai/grok-4.6            $2      $6      https://docs.x.ai/developers/pricing  (<200k)
 # xai/grok-4.3            $1.25   $2.50   https://docs.x.ai/developers/pricing  (<200k)
 # kimi/k2.6               $0.95   $4      https://platform.kimi.ai/docs/pricing/chat
@@ -78,19 +79,31 @@ MODELS: dict[str, dict] = {
     "openai/gpt-6-astra":     {"provider": "openai",   "model_id": "gpt-6-astra",              "tier": "high"},
     "openai/gpt-5.6-terra":   {"provider": "openai",   "model_id": "gpt-5.6-terra",            "tier": "medium"},
     "openai/gpt-5.6-luna":    {"provider": "openai",   "model_id": "gpt-5.6-luna",             "tier": "light"},
-    "gemini/gemini-3.1-pro":  {"provider": "gemini",   "model_id": "gemini-3.1-pro-preview",   "tier": "high"},
-    "gemini/gemini-3.8-flash":{"provider": "gemini",   "model_id": "gemini-3.8-flash",         "tier": "light"},
+    "gemini/gemini-4-carbon":  {"provider": "gemini", "model_id": "gemini-4-carbon",   "tier": "high"},
+    "gemini/gemini-4-argon":   {"provider": "gemini", "model_id": "gemini-4-argon",    "tier": "medium"},
+    "gemini/gemini-4-hydrogen":{"provider": "gemini", "model_id": "gemini-4-hydrogen", "tier": "light"},
     "deepseek/v4-pro":        {"provider": "deepseek", "model_id": "deepseek-v4-pro",          "tier": "high"},
-    "deepseek/flash":         {"provider": "deepseek", "model_id": "deepseek-flash",           "tier": "light"},
+    "deepseek/v4.1-flash":    {"provider": "deepseek", "model_id": "deepseek-flash",           "tier": "light"},
     "xai/grok-4.6":           {"provider": "xai",      "model_id": "grok-4.6",                 "tier": "high"},
     "xai/grok-4.3":           {"provider": "xai",      "model_id": "grok-4.3",                 "tier": "light"},
     "kimi/k2.6":              {"provider": "kimi",     "model_id": "kimi-k2.6",                "tier": "light"},
 }
 
+# Keep old session and CLI choices usable without listing retired keys.
+_MODEL_KEY_ALIASES = {
+    "gemini/gemini-3.1-pro": "gemini/gemini-4-carbon",
+    "gemini/gemini-3.8-flash": "gemini/gemini-4-hydrogen",
+    "deepseek/flash": "deepseek/v4.1-flash",
+}
+
+
+def canonical_model_key(model_key: str) -> str:
+    return _MODEL_KEY_ALIASES.get(model_key, model_key)
+
 
 def model_tier(model_key: str) -> str:
     """Return the relative token-pricing tier for *model_key* (default ``medium``)."""
-    entry = MODELS.get(model_key)
+    entry = MODELS.get(canonical_model_key(model_key))
     if not entry:
         return "medium"
     tier = entry.get("tier", "medium")
@@ -459,6 +472,7 @@ def _resolve(model: str) -> tuple[str, str]:
     if "ollama" in model:
         return "ollama", model.replace("ollama","").replace("/", "").strip()
 
+    model = canonical_model_key(model)
     if model not in MODELS:
         raise ValueError(f"Unknown model {model!r}. Available models: {list(MODELS)}")
     entry = MODELS[model]
@@ -563,6 +577,7 @@ class AIGateway:
     """
 
     def __init__(self, model: str, system: Optional[str] = None):
+        model = canonical_model_key(model)
         if model not in MODELS:
             raise ValueError(f"Unknown model {model!r}. Available models: {list(MODELS)}")
         self.model = model

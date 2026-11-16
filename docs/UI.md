@@ -32,9 +32,10 @@ check succeeds: Vite is up before uvicorn finishes importing.
   and saved Cover Letter Instructions. It restores the four model choices,
   Mod Deg, Faux, Quick label, both page targets and Auto-Generate Cover Letter
   to their defaults.
-- **Reset session**, beside **Quick label**, clears the same three text fields
-  and restores Mod Deg and Faux. Model choices, Quick label, page targets and
-  Auto-Generate Cover Letter keep their current values. Each button has its own
+- **Reset session**, beside **Quick label**, closes the Output pane, clears
+  the same three text fields and restores Mod Deg and Faux. Model choices,
+  Quick label, page targets and Auto-Generate Cover Letter keep their current
+  values. Each button has its own
   confirmation that can be skipped for that session in this browser for 10 days.
   Hover over either button for a summary of what it resets.
 
@@ -114,6 +115,7 @@ empty start view the minimized pane shows a small floating tab instead.
   manual retry runs, the Output panel's retry button becomes **Cancel retry
   (stage... m:ss)**; while a letter runs, the letter button becomes **Cancel
   cover letter (...)**. Other run buttons are disabled meanwhile.
+  If the Output pane is closed, the top bar shows Cancel for the active run.
 - Cancel frees the UI at once and keeps the previous output. If the run had
   already saved (`late`), an amber toast says the result is in the session
   history but not shown.

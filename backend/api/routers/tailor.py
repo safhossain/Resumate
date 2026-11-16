@@ -13,7 +13,7 @@ from typing import Callable, Optional
 from fastapi import APIRouter, HTTPException
 
 from backend.constants import REMOVE_SENTINEL
-from backend.llm_integration.AI_API.api_scripts.api_gateway import model_tier
+from backend.llm_integration.AI_API.api_scripts.api_gateway import canonical_model_key, model_tier
 from backend.llm_integration.AI_API.api_scripts.contracts import LLM_I, MOD_DEG
 from backend.llm_integration.LLM_CALL import CALL, DEFAULT_MODEL, KEYWORD_REPAIR, MODELS, RETRY
 from backend.llm_integration.output_checks import (
@@ -495,7 +495,7 @@ def _render_or_500(handler, ctx_values: dict, metadata: dict, what: str) -> Path
 
 def resolve_model_or_400(model: str | None, fallback: str) -> str:
     """*model* if given (400 when unknown), else *fallback*."""
-    selected = model or fallback
+    selected = canonical_model_key(model or fallback)
     if selected not in MODELS:
         raise HTTPException(400, f"Unknown model: {selected}")
     return selected

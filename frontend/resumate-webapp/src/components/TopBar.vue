@@ -61,6 +61,10 @@ const canTailor = computed(
     pipeline.jobPosting.trim().length > 0,
 )
 
+const showTopBarCancel = computed(
+  () => pipeline.isTailoring || (pipeline.isRunning && !pipeline.latestOutput),
+)
+
 const disabledReason = computed(() => {
   if (pipeline.isRetrying) return 'A page-limit retry is running — cancel it in the Output panel or wait.'
   if (pipeline.isGeneratingCl) return 'Cover-letter generation is running — cancel it on the Cover Letter tab or wait.'
@@ -190,7 +194,7 @@ async function goHome() {
       <button
         type="button"
         :disabled="!session.hasSession"
-        title="Clear Job Posting, Final Instructions, and Cover Letter Instructions. Restore Mod Deg and Faux."
+        title="Close the Output pane. Clear Job Posting, Final Instructions, and Cover Letter Instructions. Restore Mod Deg and Faux."
         class="flex items-center gap-1.5 rounded text-xs text-gray-400 transition-colors enabled:cursor-pointer enabled:hover:text-gray-200 focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-40"
         @click="requestSessionReset('session')"
       >
@@ -206,7 +210,7 @@ async function goHome() {
          shrink and truncate inside it instead of pushing the button down. -->
     <div class="flex min-w-fit flex-1 basis-0 items-stretch justify-end gap-2">
       <div
-        v-if="pipeline.error || (pipeline.isTailoring && pipeline.activeRun)"
+        v-if="pipeline.error || showTopBarCancel"
         class="flex w-0 min-w-0 flex-1 flex-col items-end justify-center text-right leading-tight"
       >
         <p
@@ -216,9 +220,9 @@ async function goHome() {
         >
           {{ pipeline.error }}
         </p>
-        <!-- while tailoring: live stage (full text on hover) -->
+        <!-- live stage (full text on hover) -->
         <p
-          v-if="pipeline.isTailoring && pipeline.activeRun"
+          v-if="showTopBarCancel && pipeline.activeRun"
           class="max-w-full truncate text-xs text-gray-400"
           :title="pipeline.activeRun.stage"
         >
@@ -265,11 +269,11 @@ async function goHome() {
       </button>
       </div>
 
-      <!-- while tailoring the button becomes Cancel (with elapsed time) -->
+      <!-- Show Cancel here when the run has no control in the Output pane. -->
       <button
-        v-if="pipeline.isTailoring"
+        v-if="showTopBarCancel"
         type="button"
-        :title="`${pipeline.activeRun?.stage ?? 'Running'}… Cancel this run. It works on your placeholders as they were when you clicked Tailor; edits you make now apply to the next run. Credits already spent on the current LLM call are not refunded.`"
+        :title="`${pipeline.activeRun?.stage ?? 'Running'}… Cancel this run. Edits you make now apply to the next run. Credits already spent on the current LLM call are not refunded.`"
         class="flex items-center gap-2 px-4 py-1.5 rounded-lg font-semibold text-sm transition-colors flex-shrink-0 bg-red-600/80 hover:bg-red-500 text-white cursor-pointer"
         @click="pipeline.cancelRun()"
       >
@@ -306,7 +310,7 @@ async function goHome() {
       <p id="reset-session-description" class="mt-2 text-sm text-gray-400">
         This clears the Job Posting, Final Instructions, and saved Cover Letter Instructions.
         <template v-if="pendingReset?.mode === 'defaults'">Model choices and tailoring controls return to their defaults.</template>
-        <template v-else>Mod Deg and Faux return to their defaults.</template>
+        <template v-else>Mod Deg and Faux return to their defaults, and the Output pane closes.</template>
       </p>
       <label class="mt-4 flex cursor-pointer items-start gap-2 text-sm text-gray-300">
         <input v-model="rememberReset" type="checkbox" class="mt-0.5 accent-blue-500" />

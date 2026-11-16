@@ -8,6 +8,7 @@ import tempfile
 import time
 
 from backend.constants import REMOVE_SENTINEL, TEMPLATE_MAP
+from backend.llm_integration.AI_API.api_scripts.api_gateway import canonical_model_key
 from backend.llm_integration.AI_API.api_scripts.contracts import LLM_I, MOD_DEG, LLM_O
 from backend.llm_integration.LLM_CALL import CALL, CALL_RAW, MODELS, DEFAULT_MODEL
 from backend.sensitive_scan import scrub_acc
@@ -112,7 +113,9 @@ def main(
     pages: int | None = None,
     auto_retry: bool = False,
 ) -> None:
-    
+    if model:
+        model = canonical_model_key(model)
+
     # -n mode calls main() without a model; only an explicit ollama/... key registers one.
     if model and "ollama" in model:
         MODELS[model] = {"provider": "ollama", "model_id": model.replace("ollama", "").replace("/","").strip()}
@@ -438,7 +441,7 @@ Examples:
   python -m backend.main -m claude/sonnet-5 -p posting_4.txt -f tex
 
   # Aggressive rewrite with faux skills enabled
-  python -m backend.main -m deepseek/flash -p posting_2.txt --moddeg high --faux
+  python -m backend.main -m deepseek/v4.1-flash -p posting_2.txt --moddeg high --faux
 
   # Debug: see raw LLM output without writing a file
   python -m backend.main -m claude/sonnet-5 -p posting_4.txt -o stream
@@ -447,7 +450,7 @@ Examples:
   python -m backend.main -n -p posting_3.txt -f doc
 
   # Limit output to 1 page (docx or tex; retries if exceeded)
-  python -m backend.main -m deepseek/flash -p posting_2.txt --pages 1
+  python -m backend.main -m deepseek/v4.1-flash -p posting_2.txt --pages 1
 
   # 1-page limit, auto-confirm the second retry without prompting
   python -m backend.main -m claude/sonnet-5 -p posting_1.txt -f tex --pages 1 -y\

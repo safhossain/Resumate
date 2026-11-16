@@ -21,7 +21,7 @@ import json
 from enum import Enum
 
 from .AI_API.api_scripts.contracts import LLM_I, LLM_O
-from .AI_API.api_scripts.api_gateway import ask_json, ask, MODELS
+from .AI_API.api_scripts.api_gateway import ask_json, ask, canonical_model_key, MODELS
 from .mod_deg_examples import mod_deg_guide
 from .output_checks import fix_typography
 from backend.constants import REMOVE_SENTINEL
@@ -51,7 +51,7 @@ EFFORT: dict[str, str] = {
 
 def _resolve_model(model: str | None) -> str:
     """Return *model* (or the default) after validating it against MODELS."""
-    selected = model or DEFAULT_MODEL
+    selected = canonical_model_key(model or DEFAULT_MODEL)
     if selected not in MODELS:
         raise ValueError(f"Unknown model: {selected!r}. Available: {list(MODELS)}")
     return selected

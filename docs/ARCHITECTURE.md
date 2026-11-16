@@ -76,6 +76,9 @@ Gitignored personal data: `backend/sessions/`, `backend/outputs/`,
   (`high` / `medium` / `light`) are relative price labels within a provider,
   shown in the webapp dropdowns as `key (tier)`. Current catalog: see the
   table in `README.md`.
+- `canonical_model_key()` maps retired model keys to their replacements for
+  saved preferences, output-based runs and explicit model selections. Only
+  the current keys appear in `/models` and CLI help.
 - Provider SDKs (`anthropic`, `openai`, `google.genai`) are imported inside
   handlers only; module-level imports tripled cold start.
 - Claude: Messages API with JSON schema in `output_config.format`.

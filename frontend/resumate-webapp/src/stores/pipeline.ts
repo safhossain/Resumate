@@ -422,6 +422,7 @@ export const usePipelineStore = defineStore('pipeline', () => {
     const instructionsCleared = clInstructionsSaver.clear(sessionId)
 
     if (mode === 'session') {
+      clearDisplayedOutputs()
       if (!(await instructionsCleared)) {
         showFlash('Could not clear Cover Letter Instructions. Try resetting again.', 'error')
       }
@@ -769,19 +770,23 @@ export const usePipelineStore = defineStore('pipeline', () => {
     ))
   }
 
+  function clearDisplayedOutputs() {
+    latestOutput.value = null
+    latestClOutput.value = null
+    error.value = null
+    clError.value = null
+  }
+
   function reset() {
     // Session switch / home: stop following, but let the run finish and save
     // to its own session (re-attached if you come back while it runs).
     detachRun()
-    latestOutput.value = null
-    error.value = null
+    clearDisplayedOutputs()
     jobPosting.value = ''
     replaceAcc('')
     replaceAdditionalInstructions('')
     replaceClInstructions('')
     finalInstructions.value = ''
-    latestClOutput.value = null
-    clError.value = null
     clPages.value = DEFAULT_PAGES
     applyAutoGenCl()
   }

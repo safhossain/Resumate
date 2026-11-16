@@ -48,6 +48,7 @@ from backend.llm_integration.COVER_LETTER_CALL import (
     load_voice_guide,
     voice_guide_status,
 )
+from backend.llm_integration.AI_API.api_scripts.api_gateway import canonical_model_key
 from backend.llm_integration.LLM_CALL import DEFAULT_MODEL, MODELS
 from backend.llm_integration.output_checks import strip_list_hits
 from backend.pipeline import analyze_for, build_context, build_run_meta, page_info_for
@@ -273,7 +274,7 @@ def generate_cover_letter(req: CoverLetterGenerateRequest):
 
     resume_output = _resume_output_or_400(req.session_id, req.output_id)
 
-    resume_model = resume_output.get("model")
+    resume_model = canonical_model_key(resume_output.get("model") or "")
     model = resolve_model_or_400(req.model, resume_model if resume_model in MODELS else DEFAULT_MODEL)
     retry_model = resolve_model_or_400(req.retry_model, model)
     faux = bool(resume_output.get("faux"))

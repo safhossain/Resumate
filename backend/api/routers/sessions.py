@@ -3,6 +3,8 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, StrictBool
 
+from backend.llm_integration.AI_API.api_scripts.api_gateway import MODELS, canonical_model_key
+
 from ..models import (
     DEFAULT_AUTO_GENERATE_COVER_LETTER,
     CoverLetterInfo,
@@ -57,7 +59,11 @@ def get_session(session_id: str):
         auto_generate_cover_letter=data.get(
             "auto_generate_cover_letter", DEFAULT_AUTO_GENERATE_COVER_LETTER,
         ),
-        model_prefs=data.get("model_prefs") or {},
+        model_prefs={
+            key: canonical_model_key(value)
+            for key, value in (data.get("model_prefs") or {}).items()
+            if isinstance(value, str)
+        },
         jinja_hazards=[JinjaHazard(**h) for h in data.get("jinja_hazards", [])],
         hidden_hazard_count=data.get("hidden_hazard_count", 0),
         hidden_text_parts=data.get("hidden_text_parts", []),
@@ -186,12 +192,11 @@ class ModelPrefsUpdateRequest(BaseModel):
 
 @router.patch("/sessions/{session_id}/model-prefs")
 def update_session_model_prefs(session_id: str, body: ModelPrefsUpdateRequest):
-    from backend.llm_integration.LLM_CALL import MODELS
-
     prefs = {}
     for key, value in body.model_prefs.items():
         if key not in MODEL_PREF_KEYS:
             raise HTTPException(400, f"Unknown model preference: {key}")
+        value = canonical_model_key(value)
         if value and value not in MODELS:
             raise HTTPException(400, f"Unknown model: {value}")
         prefs[key] = value or ""

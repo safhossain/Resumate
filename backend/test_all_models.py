@@ -25,9 +25,9 @@ def main():
             "Examples:\n"
             "  python test_all_models.py\n"
             "  python test_all_models.py --formats tex\n"
-            "  python test_all_models.py --models deepseek/flash,xai/grok-4.6\n"
+            "  python test_all_models.py --models deepseek/v4.1-flash,xai/grok-4.6\n"
             "  python test_all_models.py -p posting_2.txt --moddeg high --faux\n"
-            "  python test_all_models.py --formats tex --models deepseek/flash -p posting_2.txt\n"
+            "  python test_all_models.py --formats tex --models deepseek/v4.1-flash -p posting_2.txt\n"
             f"\nAvailable models: {', '.join(ALL_MODELS)}\n"
             f"Active formats  : {', '.join(ACTIVE_FORMATS)}"
         ),

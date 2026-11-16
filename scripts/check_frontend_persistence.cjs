@@ -291,7 +291,7 @@ test('Default settings saves model and auto-generate defaults and clears cover-l
   assert.equal(requests.length, 5)
 })
 
-test('Reset session clears text and restores Mod Deg and Faux only', async (t) => {
+test('Reset session closes the Output pane, clears text and restores Mod Deg and Faux', async (t) => {
   const { requests, pipeline } = setup(t)
   const customPrefs = { resume: 'writer', resume_retry: 'editor', cl: 'letter', cl_retry: 'letter-editor' }
   pipeline.models = Object.values(customPrefs).map(key => ({ key, tier: 'medium' }))
@@ -303,8 +303,12 @@ test('Reset session clears text and restores Mod Deg and Faux only', async (t) =
   pipeline.quickLabel = false
   pipeline.pages = 3
   pipeline.clPages = 2
+  pipeline.latestOutput = { output_id: 'resume-output' }
+  pipeline.latestClOutput = { output_id: 'letter-output' }
 
   const resetting = pipeline.resetSessionSettings('session')
+  assert.equal(pipeline.latestOutput, null)
+  assert.equal(pipeline.latestClOutput, null)
   assert.equal(pipeline.jobPosting, '')
   assert.equal(pipeline.finalInstructions, '')
   assert.equal(pipeline.clInstructions, '')
