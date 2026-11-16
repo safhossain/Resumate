@@ -189,13 +189,14 @@ Routes (all under `/api`):
 | placeholders | `POST /placeholder`; `PATCH /placeholder/{sid}/reorder`; `PATCH /placeholder/{sid}/{key}/resize`, `/rename`, `/type`, `/value`; `DELETE /placeholder/{sid}/{key}` (all take `?doc=`) |
 | tailor | `POST /generate-template`; `POST /tailor`, `POST /retry` (202 runs); `GET /models` |
 | cover_letter | `POST /cover-letter/upload`; `DELETE /cover-letter/{sid}`; `GET /cover-letter/voice-guide`; `POST /cover-letter/generate` (202 run) |
-| sessions | `GET /sessions`, `GET /sessions/{sid}`; `POST /sessions/{sid}/save`; `PATCH /sessions/{sid}/starred`, `/acc`, `/additional-instructions`, `/cl-instructions`, `/model-prefs`; `DELETE /sessions/{sid}`, `/sessions/all` |
+| sessions | `GET /sessions`, `GET /sessions/{sid}`; `POST /sessions/{sid}/save`; `PATCH /sessions/{sid}/starred`, `/acc`, `/additional-instructions`, `/cl-instructions`, `/model-prefs`, `/auto-generate-cover-letter`; `DELETE /sessions/{sid}`, `/sessions/all` |
 | output | `GET /output/{sid}/{oid}/preview`, `/download`, `/download/stage/{stage}`, `/download/stage/{stage}/tex` |
 | runs | `GET /runs/{rid}`; `POST /runs/{rid}/cancel`; `GET /sessions/{sid}/active-run` |
 
 Session fields added by the rework (all default safely for old sessions):
 `cl_instructions`, `model_prefs` (`{resume, resume_retry, cl, cl_retry}`,
-`""` = default / same as init), placeholder `value` for sensitive values.
+`""` = default / same as init), `auto_generate_cover_letter` (UI preference),
+placeholder `value` for sensitive values.
 Resume outputs add `retry_model`, `keywords`, `posting_clean`,
 `posting_company`, `posting_role`, `declutter_status`; cover-letter outputs
 add `model`, `retry_model`, `voice_guide`, `checks`, `table_rows`.

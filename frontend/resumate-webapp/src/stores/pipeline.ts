@@ -17,6 +17,7 @@ import {
   updateSessionAcc as apiUpdateAcc,
   updateSessionAdditionalInstructions as apiUpdateInstructions,
   updateSessionClInstructions as apiUpdateClInstructions,
+  updateSessionAutoGenerateCoverLetter as apiUpdateAutoGenCl,
   updateSessionModelPrefs as apiUpdateModelPrefs,
   fetchVoiceGuideStatus as apiFetchVoiceGuide,
   generateCoverLetter as apiGenerateCl,
@@ -31,6 +32,15 @@ import { useSessionStore } from './session'
 /** Default page target for both the resume and the cover letter. */
 // KNOB pages.default: webapp page target for resume AND cover letter (null = no limit); CLI --pages has no default
 const DEFAULT_PAGES = 1
+
+// KNOB moddeg.default: webapp default rewrite level
+const DEFAULT_MODDEG = 'low'
+// KNOB faux.default: webapp default for the Faux checkbox
+const DEFAULT_FAUX = false
+// KNOB ui.quick_label.default: Quick label checkbox starts on
+const DEFAULT_QUICK_LABEL = true
+// KNOB ui.auto_cover_letter.default: Auto-generate cover letter after each resume output
+const DEFAULT_AUTO_GEN_CL = true
 
 /** Delay after the last keystroke before ACC / Additional Instructions are saved. */
 // KNOB ui.autosave.debounce: delay before ACC / Additional Instructions are saved to the session
@@ -57,6 +67,8 @@ const RUN_KIND_LABEL: Record<RunKind, string> = {
   retry: 'retry',
   cover_letter: 'cover-letter',
 }
+
+export type SessionResetMode = 'defaults' | 'session'
 
 /** Popup next to the mute button: a cancelled run's reply came back and was dropped. */
 export interface IgnoredReplyNotice {
@@ -96,10 +108,8 @@ export const usePipelineStore = defineStore('pipeline', () => {
   const clModel = ref<string>('')
   /** Cover-letter page-fit edits. '' = same as the letter model. */
   const clRetryModel = ref<string>('')
-  // KNOB moddeg.default: webapp default rewrite level
-  const moddeg = ref<string>('low')
-  // KNOB faux.default: webapp default for the Faux checkbox
-  const faux = ref(false)
+  const moddeg = ref<string>(DEFAULT_MODDEG)
+  const faux = ref(DEFAULT_FAUX)
   /** Resume page target. Defaults to 1; clear the box to disable. */
   const pages = ref<number | null>(DEFAULT_PAGES)
   const jobPosting = ref('')
@@ -117,8 +127,7 @@ export const usePipelineStore = defineStore('pipeline', () => {
 
   /* ── pipeline state ─────────────────────────────────────────────── */
   /* ── ui prefs ───────────────────────────────────────────────────── */
-  // KNOB ui.quick_label.default: Quick label checkbox starts on
-  const quickLabel = ref(true)
+  const quickLabel = ref(DEFAULT_QUICK_LABEL)
   const completionSoundsMuted = ref(false)
   const playingCompletionSounds = new Set<HTMLAudioElement>()
 
@@ -170,8 +179,7 @@ export const usePipelineStore = defineStore('pipeline', () => {
 
   /* ── cover-letter pipeline state ────────────────────────────────── */
   /** Auto-Generate-CoverLetter checkbox: start CL generation after every RO. */
-  // KNOB ui.auto_cover_letter.default: Auto-generate cover letter after each resume output
-  const autoGenCl = ref(true)
+  const autoGenCl = ref(DEFAULT_AUTO_GEN_CL)
   /** CoverLetter-Page-Constraints (docx/tex uploads only; txt has no pages). Defaults to 1. */
   const clPages = ref<number | null>(DEFAULT_PAGES)
   const latestClOutput = ref<CoverLetterResponse | null>(null)
@@ -194,65 +202,70 @@ export const usePipelineStore = defineStore('pipeline', () => {
     let timer: ReturnType<typeof setTimeout> | null = null
     type PendingText = { sessionId: string; value: string; failed?: boolean }
     const pending = ref<PendingText | null>(null)
-    const inFlight = ref(new Map<string, number>())
+    const inFlight = ref(new Map<string, Promise<boolean>>())
     // Include the debounce window, and keep each document session's requests
     // separate so a late response cannot clear another session's indicator.
     const state = computed(() => {
       const sid = useSessionStore().sessionId
       if (!sid) return 'idle'
-      if (inFlight.value.get(sid)) return 'saving'
+      if (inFlight.value.has(sid)) return 'saving'
       if (pending.value?.sessionId !== sid) return 'idle'
       return pending.value.failed ? 'error' : 'saving'
     })
-    /** Bumped by replace(). One watch flush consumes every bump, so a
-     * programmatic replace cannot swallow the next edit. */
-    let applyGen = 0
-    let seenGen = 0
+    let replacing = false
 
     watch(source, (value) => {
-      if (seenGen !== applyGen) {
-        seenGen = applyGen
-        return
-      }
+      if (replacing) return
       const sessionId = useSessionStore().sessionId
       if (!sessionId) return
       pending.value = { sessionId, value }
       if (timer) clearTimeout(timer)
       timer = setTimeout(() => { void flush() }, SAVE_DEBOUNCE_MS)
-    })
+    }, { flush: 'sync' })
 
-    /** Write any not-yet-saved text to the session it was typed in. */
-    async function flush() {
+    function takePending() {
       if (timer) {
         clearTimeout(timer)
         timer = null
       }
       const p = pending.value
       pending.value = null
-      if (!p) return
-      await persist(p, () => save(p.sessionId, p.value))
+      return p
     }
 
-    async function persist(p: PendingText, send: () => Promise<unknown>) {
-      inFlight.value.set(p.sessionId, (inFlight.value.get(p.sessionId) ?? 0) + 1)
-      try {
-        await send()
-      } catch (err) {
-        if (!pending.value) pending.value = { ...p, failed: true }
-        console.error(`Could not save ${label}`, err)
-      } finally {
-        const remaining = (inFlight.value.get(p.sessionId) ?? 1) - 1
-        if (remaining) inFlight.value.set(p.sessionId, remaining)
-        else inFlight.value.delete(p.sessionId)
+    /** Write pending text and wait for writes already underway. */
+    async function flush() {
+      const p = takePending()
+      if (p) void persist(p, () => save(p.sessionId, p.value))
+      await Promise.all(inFlight.value.values())
+    }
+
+    function persist(p: PendingText, send: () => Promise<unknown>) {
+      async function write() {
+        try {
+          await send()
+          return true
+        } catch (err) {
+          console.error(`Could not save ${label}`, err)
+          return false
+        }
       }
+      // Keep a delayed edit from overwriting a newer edit or reset.
+      const previous = inFlight.value.get(p.sessionId)
+      const saving = (previous ? previous.then(write) : write()).then((saved) => {
+        if (inFlight.value.get(p.sessionId) === saving) {
+          inFlight.value.delete(p.sessionId)
+          if (!saved && !pending.value) pending.value = { ...p, failed: true }
+        }
+        return saved
+      })
+      inFlight.value.set(p.sessionId, saving)
+      return saving
     }
 
     function flushOnPageHide() {
-      const p = pending.value
+      const p = takePending()
       if (!p) return
-      if (timer) clearTimeout(timer)
-      timer = null
-      pending.value = null
       const { url, body } = beacon(p.sessionId, p.value)
       void persist(p, async () => {
         const response = await fetch(url, {
@@ -266,12 +279,19 @@ export const usePipelineStore = defineStore('pipeline', () => {
     }
 
     function replace(value: string) {
-      if (source.value === value) return
-      applyGen++
+      replacing = true
       source.value = value
+      replacing = false
     }
 
-    return { flush, flushOnPageHide, replace, state }
+    function clear(sessionId: string) {
+      replace('')
+      if (pending.value?.sessionId === sessionId) takePending()
+      const p = { sessionId, value: '' }
+      return persist(p, () => save(p.sessionId, p.value))
+    }
+
+    return { clear, flush, flushOnPageHide, replace, state }
   }
 
   const accSaver = sessionTextSaver(acc, 'ACC', apiUpdateAcc, (sid, value) => ({
@@ -298,13 +318,13 @@ export const usePipelineStore = defineStore('pipeline', () => {
     }),
   )
 
-  /** Await session text, sensitive values and model choices (blur, and
+  /** Await session text, sensitive values and preferences (blur, and
    * before session switch / home so the last keystrokes aren't lost). */
   async function flushSessionText() {
     await Promise.all([
       accSaver.flush(), instructionsSaver.flush(), clInstructionsSaver.flush(),
       useSessionStore().flushPlaceholderValues(),
-      ..._modelPrefsSaves.values(),
+      ..._preferenceSaves.values(),
     ])
   }
 
@@ -321,9 +341,9 @@ export const usePipelineStore = defineStore('pipeline', () => {
   const replaceAdditionalInstructions = instructionsSaver.replace
   const replaceClInstructions = clInstructionsSaver.replace
 
-  /* ── model pickers, remembered per session ──────────────────────── */
+  /* ── preferences, remembered per session ────────────────────────── */
   let _applyingPrefs = false
-  const _modelPrefsSaves = new Map<string, Promise<void>>()
+  const _preferenceSaves = new Map<string, Promise<void>>()
 
   /** Set the four pickers from a session's saved choices without saving
    * them back. A session with no saved choice keeps the current picker. */
@@ -332,13 +352,46 @@ export const usePipelineStore = defineStore('pipeline', () => {
       k !== undefined && (k === '' || models.value.some((m) => m.key === k))
     _applyingPrefs = true
     try {
-      if (prefs.resume && known(prefs.resume)) model.value = prefs.resume
+      if (known(prefs.resume)) model.value = prefs.resume || defaultModel.value
       if (known(prefs.resume_retry)) retryModel.value = prefs.resume_retry
       if (known(prefs.cl)) clModel.value = prefs.cl
       if (known(prefs.cl_retry)) clRetryModel.value = prefs.cl_retry
     } finally {
       _applyingPrefs = false
     }
+  }
+
+  function saveSessionPreference(sessionId: string, save: () => Promise<unknown>) {
+    // A slower earlier PATCH must not overwrite a newer choice or reset.
+    const previous = _preferenceSaves.get(sessionId) ?? Promise.resolve()
+    const saving = previous.then(save)
+    const settled = saving.then(() => {}, () => {})
+    _preferenceSaves.set(sessionId, settled)
+    void settled.then(() => {
+      if (_preferenceSaves.get(sessionId) === settled) _preferenceSaves.delete(sessionId)
+    })
+    return saving
+  }
+
+  function saveModelPrefs(sessionId: string, prefs: ModelPrefs) {
+    return saveSessionPreference(sessionId, () => apiUpdateModelPrefs(sessionId, prefs))
+  }
+
+  function applyAutoGenCl(value = DEFAULT_AUTO_GEN_CL) {
+    autoGenCl.value = value
+  }
+
+  function saveAutoGenCl(sessionId: string, value: boolean) {
+    applyAutoGenCl(value)
+    return saveSessionPreference(sessionId, () => apiUpdateAutoGenCl(sessionId, value))
+  }
+
+  function setAutoGenCl(value: boolean) {
+    const sessionId = useSessionStore().sessionId
+    if (!sessionId) return
+    void saveAutoGenCl(sessionId, value).catch(() => {
+      showFlash('Could not save Auto-Generate Cover Letter.', 'error')
+    })
   }
 
   // flush 'sync' so applyModelPrefs' flag covers exactly its own writes.
@@ -348,24 +401,47 @@ export const usePipelineStore = defineStore('pipeline', () => {
       if (_applyingPrefs) return
       const sessionId = useSessionStore().sessionId
       if (!sessionId) return
-      const prefs = {
+      void saveModelPrefs(sessionId, {
         resume,
         resume_retry: resumeRetry,
         cl,
         cl_retry: clRetry,
-      }
-      // A slower earlier PATCH must not overwrite a newer picker choice.
-      const previous = _modelPrefsSaves.get(sessionId) ?? Promise.resolve()
-      const saving = previous.then(async () => {
-        await apiUpdateModelPrefs(sessionId, prefs)
       }).catch((err) => console.error('Could not save model choices', err))
-      _modelPrefsSaves.set(sessionId, saving)
-      void saving.finally(() => {
-        if (_modelPrefsSaves.get(sessionId) === saving) _modelPrefsSaves.delete(sessionId)
-      })
     },
     { flush: 'sync' },
   )
+
+  async function resetSessionSettings(mode: SessionResetMode) {
+    const sessionId = useSessionStore().sessionId
+    if (!sessionId) return
+
+    jobPosting.value = ''
+    finalInstructions.value = ''
+    moddeg.value = DEFAULT_MODDEG
+    faux.value = DEFAULT_FAUX
+    const instructionsCleared = clInstructionsSaver.clear(sessionId)
+
+    if (mode === 'session') {
+      if (!(await instructionsCleared)) {
+        showFlash('Could not clear Cover Letter Instructions. Try resetting again.', 'error')
+      }
+      return
+    }
+
+    pages.value = DEFAULT_PAGES
+    quickLabel.value = DEFAULT_QUICK_LABEL
+    clPages.value = DEFAULT_PAGES
+    const defaults = { resume: '', resume_retry: '', cl: '', cl_retry: '' }
+    applyModelPrefs(defaults)
+    const [modelsSaved, autoGenSaved, cleared] = await Promise.all([
+      saveModelPrefs(sessionId, defaults).then(() => true, () => false),
+      saveAutoGenCl(sessionId, DEFAULT_AUTO_GEN_CL).then(() => true, () => false),
+      instructionsCleared,
+    ])
+    if (!modelsSaved || !autoGenSaved || !cleared) {
+      showFlash('Could not save all session defaults. Try applying Default settings again.', 'error')
+    }
+  }
 
   async function loadVoiceGuide() {
     try {
@@ -707,6 +783,7 @@ export const usePipelineStore = defineStore('pipeline', () => {
     latestClOutput.value = null
     clError.value = null
     clPages.value = DEFAULT_PAGES
+    applyAutoGenCl()
   }
 
   return {
@@ -748,6 +825,8 @@ export const usePipelineStore = defineStore('pipeline', () => {
     latestOutput,
     error,
     autoGenCl,
+    applyAutoGenCl,
+    setAutoGenCl,
     clPages,
     isGeneratingCl,
     latestClOutput,
@@ -756,6 +835,7 @@ export const usePipelineStore = defineStore('pipeline', () => {
     loadModels,
     tailor,
     retry,
+    resetSessionSettings,
     reset,
   }
 })

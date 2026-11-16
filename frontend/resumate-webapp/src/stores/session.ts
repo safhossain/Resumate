@@ -519,13 +519,14 @@ export const useSessionStore = defineStore('session', () => {
     coverLetter.value = data.cover_letter ?? null
     activeDoc.value = 'resume'
 
-    // Restore persisted ACC and additional instructions (lazy import avoids circular dep)
+    // Restore saved session text and preferences (lazy import avoids circular dep).
     const { usePipelineStore } = await import('./pipeline')
     const pipeline = usePipelineStore()
     pipeline.replaceAcc(data.acc ?? '')
     pipeline.replaceAdditionalInstructions(data.additional_instructions ?? '')
     pipeline.replaceClInstructions(data.cl_instructions ?? '')
     pipeline.applyModelPrefs(data.model_prefs ?? {})
+    pipeline.applyAutoGenCl(data.auto_generate_cover_letter)
     // A run started earlier (before a reload or session switch) may still be
     // going: follow it again so its Cancel button and result come back.
     void pipeline.reattachRun(data.session_id)

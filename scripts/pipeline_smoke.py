@@ -223,6 +223,11 @@ def main():
             stack.enter_context(patch.object(cover_letter, "analyze_for", lambda *_: None))
         with TestClient(app) as client:
             sid = seed_session(client)
+            assert checked(client.get(f"/api/sessions/{sid}"))["auto_generate_cover_letter"] is True
+            checked(client.patch(
+                f"/api/sessions/{sid}/auto-generate-cover-letter",
+                json={"auto_generate_cover_letter": False},
+            ))
             prefs = {"resume": args.model or resume.DEFAULT_MODEL, "resume_retry": args.retry_model,
                      "cl": args.cl_model, "cl_retry": args.cl_model}
             checked(client.patch(f"/api/sessions/{sid}/model-prefs", json={"model_prefs": prefs}))
@@ -230,6 +235,7 @@ def main():
             checked(client.patch(f"/api/placeholder/{sid}/name/value", json={"value": UPDATED_NAME}))
             detail = checked(client.get(f"/api/sessions/{sid}"))
             assert detail["model_prefs"] == prefs and detail["cl_instructions"] == CL_ONLY
+            assert detail["auto_generate_cover_letter"] is False
             assert detail["placeholders"]["name"]["value"] == UPDATED_NAME
             request = {"session_id": sid, "job_posting": POSTING, "acc": f"{ACC_CANARY}: {UPDATED_NAME} built release automation.",
                        "model": prefs["resume"], "retry_model": prefs["resume_retry"], "pages": 1,

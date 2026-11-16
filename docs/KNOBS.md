@@ -49,7 +49,7 @@ right area, and run `--check`. If you remove or rename one, do both sides.
 | Rendering toolchain | render.libreoffice_timeout, render.pdflatex |
 | Templates and formats | template.cli, delimiters, sentinel.remove, sentinel.tex_macro, escape.latex, escape.xml, formats.upload |
 | Privacy and placeholders | reserved.keys, reserved.date_format, placeholder.key_rules, placeholder.autoname, cover_letter.marker, sensitive_scan.min_len |
-| Webapp UI | ui.quick_label.default, ui.auto_cover_letter.default, ui.how_to_use.open, ui.output_panel.size, ui.autosave.debounce, ui.toast.durations, ui.api_health, ui.highlight.colors, branding |
+| Webapp UI | ui.quick_label.default, ui.auto_cover_letter.default, ui.session_reset.remember, ui.how_to_use.open, ui.output_panel.size, ui.autosave.debounce, ui.toast.durations, ui.api_health, ui.highlight.colors, branding |
 | Dev, storage, CLI | dev.ports, storage.sessions_dir, cli.paths, cli.default_posting, cli.default_format, test.matrix |
 
 ## LLM and models
@@ -462,6 +462,14 @@ Whether "Quick label" (type a key right after marking a selection) starts on.
 
 ### ui.auto_cover_letter.default
 Whether the cover letter auto-generates after each successful resume output.
+Applies when the session has no saved choice and when **Default settings** is
+used. The API mirrors the fallback for older sessions. Also update the stated
+default in `docs/UI.md` and `README.md` when this changes.
+
+### ui.session_reset.remember
+Number of days the browser remembers each reset confirmation for one Resumate
+session when the user opts in. Update the duration in `docs/UI.md` and
+`README.md` when this changes.
 
 ### ui.how_to_use.open
 Whether the How-to-use panel in the empty viewer starts expanded.

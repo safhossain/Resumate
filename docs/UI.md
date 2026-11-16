@@ -26,7 +26,17 @@ check succeeds: Vite is up before uvicorn finishes importing.
   shows beside it at `xl` widths, otherwise only in the tooltip.
 - The four model pickers (Model, Retry model, CL model, CL retry model) are
   saved per session (`PATCH /sessions/{id}/model-prefs`) and restored when the
-  session opens. A session with no saved choice keeps the current picker.
+  session opens. A session with no saved choice keeps the current picker. An
+  explicitly reset resume model uses the server default.
+- **Default settings**, beside **Faux**, clears Job Posting, Final Instructions
+  and saved Cover Letter Instructions. It restores the four model choices,
+  Mod Deg, Faux, Quick label, both page targets and Auto-Generate Cover Letter
+  to their defaults.
+- **Reset session**, beside **Quick label**, clears the same three text fields
+  and restores Mod Deg and Faux. Model choices, Quick label, page targets and
+  Auto-Generate Cover Letter keep their current values. Each button has its own
+  confirmation that can be skipped for that session in this browser for 10 days.
+  Hover over either button for a summary of what it resets.
 
 ## Sessions (`SessionPanel`)
 
@@ -39,8 +49,12 @@ check succeeds: Vite is up before uvicorn finishes importing.
 
 Resume always; optional cover letter. `session.activeDoc` is `'resume' |
 'cover_letter'` and components bind to the `active*` computeds. Opening a
-session lands on the resume. Switcher tabs appear once a cover letter is
-uploaded; `CoverLetterPanel` also has "View & mark placeholders".
+session lands on the resume. With a session open, a bar sits above the
+document (outside its scroll area, so the scrollbar starts below it): the
+Resume / Cover Letter tabs once a cover letter is uploaded, the file name, and
+a **Help** button on the right while the How-to-use pane is minimized. On the
+empty start view the minimized pane shows a small floating tab instead.
+`CoverLetterPanel` also has "View & mark placeholders".
 
 ## Highlights (`DocumentViewer`)
 
@@ -90,7 +104,9 @@ uploaded; `CoverLetterPanel` also has "View & mark placeholders".
 - **Cover letter instructions**: saved with the session, sent only to letter
   calls.
 - **Auto-Generate Cover Letter**: start a letter after each successful resume
-  output; skipped when the resume output has a `render_error`.
+  output; skipped when the resume output has a `render_error`. Checked by
+  default, saved per session and restored when that session reopens.
+  **Default settings** checks it again and saves the reset.
 
 ## Runs
 
@@ -124,13 +140,15 @@ uploaded; `CoverLetterPanel` also has "View & mark placeholders".
   the Output body with the full message and Likely brace culprits; Changes and
   Diff still work.
 - LLM failures: error toast `502: LLM call failed: ...`; no partial output.
-- **Cover Letter tab**: Generate / Regenerate (marked stale when a newer
-  resume output exists). Without a personal voice guide, a collapsible note
-  recommends one and explains how to make it and where to save it
-  (`backend/resources/cover_letter_voice.md`); it also shows before any letter
-  exists. With a letter: models used, which voice guide, local check notes
-  (e.g. a voice-rule repair), table actions, and Output / Changes / Diff
-  sub-tabs.
+- **Cover Letter tab**: always available once a resume output exists.
+  Generate / Regenerate sits inside the pane to the left of the Output /
+  Changes / Diff subtabs (marked stale when a newer resume output exists);
+  the panel header no longer holds that button. Without a personal voice
+  guide, a collapsible note recommends one and explains how to make it and
+  where to save it (`backend/resources/cover_letter_voice.md`); it also shows
+  before any letter exists. With a letter: models used, which voice guide,
+  local check notes (e.g. a voice-rule repair), table actions, and those
+  subtabs.
 - Completion sounds: iPhone sound for a resume output, Samsung sound for a
   letter. The mute choice is page state (unmuted on reload).
 

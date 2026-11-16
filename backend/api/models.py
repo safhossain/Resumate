@@ -259,6 +259,10 @@ class CoverLetterResponse(BaseModel):
     checks: list[str] = []
 
 
+# KNOB-MIRROR ui.auto_cover_letter.default: fallback for sessions without a saved choice
+DEFAULT_AUTO_GENERATE_COVER_LETTER = True
+
+
 class SessionDetail(BaseModel):
     session_id: str
     name: Optional[str]
@@ -276,6 +280,7 @@ class SessionDetail(BaseModel):
     acc: str = ""
     additional_instructions: str = ""
     cl_instructions: str = ""
+    auto_generate_cover_letter: bool = DEFAULT_AUTO_GENERATE_COVER_LETTER
     # {resume, resume_retry, cl, cl_retry}: model keys; "" = default / same as init.
     model_prefs: dict = {}
     jinja_hazards: list[JinjaHazard] = []

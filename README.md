@@ -76,6 +76,10 @@ Four model choices are remembered per session:
 
 **Additional Instructions** are saved with the session and apply to resume generation and page-fit edits. **Final Instructions** apply to those resume calls too, take precedence when they conflict, and are cleared when you switch sessions. The cover letter has its own saved **Cover letter instructions** box. Sensitive placeholder values you edit are also saved with the session and filled in locally. Known sensitive values in the ACC are replaced with `[KEY]` markers before an LLM call.
 
+**Default settings** beside **Faux** clears Job Posting, Final Instructions, and saved Cover Letter Instructions and restores the model choices and tailoring controls to their defaults. **Reset session** beside **Quick label** clears those same fields and restores just Mod Deg and Faux. Each action can remember its confirmation for that session in this browser for 10 days.
+
+**Auto-Generate Cover Letter** starts checked and remembers your choice per session. **Default settings** checks it again.
+
 ACC and Additional Instructions show a small three-dot wave beside their labels while changes are queued or saving. It disappears once saving finishes; a small `!` with a hover hint indicates a failed save.
 
 The Changes tab shows a short summary for each stage, the identified key words (including ones missing from the final placeholder values), and the posting used for tailoring. The Diff tab still compares actual field values against the original or previous stage. The LLM no longer produces a separate per-key `changes_made` list.

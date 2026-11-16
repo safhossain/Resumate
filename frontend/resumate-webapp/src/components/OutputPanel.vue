@@ -200,6 +200,8 @@ const clButtonLabel = computed(() => {
 })
 
 async function onClButton() {
+  // Keep Cancel reachable: the button lives inside the Cover Letter pane.
+  activeTab.value = 'cover'
   if (pipeline.isGeneratingCl) {
     await pipeline.cancelRun()
     return
@@ -212,6 +214,15 @@ async function onClButton() {
     clView.value = 'output'
   }
 }
+
+// Auto-generate (and re-attach) also land on the Cover Letter pane so Cancel
+// stays next to the Output subtab rather than in the panel header.
+watch(
+  () => pipeline.isGeneratingCl,
+  (running) => {
+    if (running) activeTab.value = 'cover'
+  },
+)
 
 const clDiff = computed<StageDiff | null>(() => {
   const diffs = clOutput.value?.stage_diffs ?? []
@@ -281,7 +292,6 @@ function onRetryButton() {
             Diff
           </button>
           <button
-            v-if="clOutput"
             class="text-xs font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded transition-colors flex items-center gap-1"
             :class="activeTab === 'cover'
               ? 'bg-teal-800/60 text-teal-200'
@@ -290,7 +300,7 @@ function onRetryButton() {
           >
             Cover Letter
             <span
-              v-if="clStale"
+              v-if="clOutput && clStale"
               class="px-1 py-0 rounded bg-amber-900/50 text-amber-300 text-[9px] font-semibold normal-case"
               title="A newer resume output exists — regenerate the cover letter"
             >stale</span>
@@ -357,31 +367,6 @@ function onRetryButton() {
             Cancel retry ({{ pipeline.activeRun?.stage }}… {{ pipeline.runElapsed }})
           </span>
           <span v-else>Retry (page limit)</span>
-        </button>
-
-        <!-- generate cover letter (exists post-RO only — this panel IS post-RO) -->
-        <button
-          :disabled="!canGenerateCl && !pipeline.isGeneratingCl"
-          :title="pipeline.isGeneratingCl
-            ? 'Cancel cover-letter generation (credits already spent are not refunded)'
-            : session.clHasJinjaHazards
-            ? 'The uploaded cover letter contains template markers — remove them and re-upload'
-            : clStale
-              ? 'The resume changed since the last cover letter — generate a fresh one'
-              : 'Generate a cover letter based on this tailored resume'"
-          class="px-3 py-1 rounded text-xs font-medium transition-colors disabled:opacity-50 flex items-center gap-1.5"
-          :class="pipeline.isGeneratingCl
-            ? 'bg-red-600/30 text-red-300 hover:bg-red-600/50'
-            : clStale && clOutput
-              ? 'bg-amber-600/20 text-amber-300 hover:bg-amber-600/40'
-              : 'bg-teal-600/20 text-teal-300 hover:bg-teal-600/40'"
-          @click="onClButton"
-        >
-          <svg v-if="pipeline.isGeneratingCl" class="animate-spin h-3 w-3" viewBox="0 0 24 24" fill="none">
-            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
-            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
-          </svg>
-          {{ clButtonLabel }}
         </button>
 
         <!-- per-stage downloads -->
@@ -504,7 +489,31 @@ function onRetryButton() {
 
         <div class="flex-1" />
 
-        <!-- subtabs -->
+        <!-- regenerate / cancel, then Output · Changes · Diff -->
+        <button
+          :disabled="!canGenerateCl && !pipeline.isGeneratingCl"
+          :title="pipeline.isGeneratingCl
+            ? 'Cancel cover-letter generation (credits already spent are not refunded)'
+            : session.clHasJinjaHazards
+            ? 'The uploaded cover letter contains template markers — remove them and re-upload'
+            : clStale
+              ? 'The resume changed since the last cover letter — generate a fresh one'
+              : 'Generate a cover letter based on this tailored resume'"
+          class="px-3 py-1 rounded text-xs font-medium transition-colors disabled:opacity-50 flex items-center gap-1.5"
+          :class="pipeline.isGeneratingCl
+            ? 'bg-red-600/30 text-red-300 hover:bg-red-600/50'
+            : clStale
+              ? 'bg-amber-600/20 text-amber-300 hover:bg-amber-600/40'
+              : 'bg-teal-600/20 text-teal-300 hover:bg-teal-600/40'"
+          @click="onClButton"
+        >
+          <svg v-if="pipeline.isGeneratingCl" class="animate-spin h-3 w-3" viewBox="0 0 24 24" fill="none">
+            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
+            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
+          </svg>
+          {{ clButtonLabel }}
+        </button>
+
         <div class="flex gap-1">
           <button
             v-for="v in (['output', 'changes', 'diff'] as const)"
@@ -675,6 +684,28 @@ function onRetryButton() {
           </li>
         </ol>
       </details>
+
+      <div class="flex items-center gap-2 flex-wrap">
+        <button
+          :disabled="!canGenerateCl && !pipeline.isGeneratingCl"
+          :title="pipeline.isGeneratingCl
+            ? 'Cancel cover-letter generation (credits already spent are not refunded)'
+            : session.clHasJinjaHazards
+            ? 'The uploaded cover letter contains template markers — remove them and re-upload'
+            : 'Generate a cover letter based on this tailored resume'"
+          class="px-3 py-1 rounded text-xs font-medium transition-colors disabled:opacity-50 flex items-center gap-1.5"
+          :class="pipeline.isGeneratingCl
+            ? 'bg-red-600/30 text-red-300 hover:bg-red-600/50'
+            : 'bg-teal-600/20 text-teal-300 hover:bg-teal-600/40'"
+          @click="onClButton"
+        >
+          <svg v-if="pipeline.isGeneratingCl" class="animate-spin h-3 w-3" viewBox="0 0 24 24" fill="none">
+            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
+            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
+          </svg>
+          {{ clButtonLabel }}
+        </button>
+      </div>
 
       <p class="text-sm text-gray-500 italic">No cover letter yet for this output.</p>
     </div>

@@ -1,10 +1,47 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { usePipelineStore } from '../stores/pipeline'
+import { computed, ref, useTemplateRef, watch } from 'vue'
+import { usePipelineStore, type SessionResetMode } from '../stores/pipeline'
 import { useSessionStore } from '../stores/session'
 
 const pipeline = usePipelineStore()
 const session = useSessionStore()
+
+// KNOB ui.session_reset.remember: lifetime in days of a session's reset confirmation
+const RESET_CONFIRM_DAYS = 10
+const resetDialog = useTemplateRef<HTMLDialogElement>('resetDialog')
+const rememberReset = ref(false)
+const pendingReset = ref<{ sessionId: string; mode: SessionResetMode } | null>(null)
+
+function resetCookieName(sessionId: string, mode: SessionResetMode) {
+  const prefix = mode === 'defaults' ? 'resumate-reset-confirmed' : 'resumate-session-reset-confirmed'
+  return `${prefix}-${encodeURIComponent(sessionId)}`
+}
+
+function requestSessionReset(mode: SessionResetMode) {
+  const sessionId = session.sessionId
+  if (!sessionId) return
+  const confirmation = `${resetCookieName(sessionId, mode)}=1`
+  if (document.cookie.split(';').some((cookie) => cookie.trim() === confirmation)) {
+    void pipeline.resetSessionSettings(mode)
+    return
+  }
+  pendingReset.value = { sessionId, mode }
+  rememberReset.value = false
+  resetDialog.value?.showModal()
+}
+
+function confirmSessionReset() {
+  resetDialog.value?.close()
+  const reset = pendingReset.value
+  if (!reset || reset.sessionId !== session.sessionId) return
+  if (rememberReset.value) {
+    const maxAge = RESET_CONFIRM_DAYS * 24 * 60 * 60
+    document.cookie = `${resetCookieName(reset.sessionId, reset.mode)}=1; Max-Age=${maxAge}; Path=/; SameSite=Strict`
+  }
+  void pipeline.resetSessionSettings(reset.mode)
+}
+
+watch(() => session.sessionId, () => resetDialog.value?.close())
 
 // KNOB-MIRROR moddeg.levels: labels shown in the top-bar dropdown
 const moddegOptions = [
@@ -26,7 +63,7 @@ const canTailor = computed(
 
 const disabledReason = computed(() => {
   if (pipeline.isRetrying) return 'A page-limit retry is running — cancel it in the Output panel or wait.'
-  if (pipeline.isGeneratingCl) return 'Cover-letter generation is running — cancel it in the Output panel or wait.'
+  if (pipeline.isGeneratingCl) return 'Cover-letter generation is running — cancel it on the Cover Letter tab or wait.'
   if (session.hasSession && session.hasJinjaHazards) {
     return (
       'Tailoring is disabled: this document contains template markers ' +
@@ -51,11 +88,13 @@ async function goHome() {
 </script>
 
 <template>
-  <header class="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-2.5 bg-gray-900 border-b border-gray-800 flex-shrink-0">
+  <!-- Controls sit on one vertically centered row with their labels stacked
+       above, so the bar keeps one height. It may still wrap on narrow windows. -->
+  <header class="flex flex-wrap items-center gap-x-3 gap-y-2 px-5 py-2 bg-gray-900 border-b border-gray-800 flex-shrink-0">
     <!-- logo + title: one button, so both go home -->
     <button
       type="button"
-      class="flex items-center gap-2 text-lg font-bold tracking-tight text-blue-400 mr-4 select-none cursor-pointer rounded px-0.5 transition-colors hover:text-blue-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
+      class="flex items-center gap-2 text-lg font-bold tracking-tight text-blue-400 mr-5 select-none cursor-pointer rounded px-0.5 transition-colors hover:text-blue-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
       title="Back to start (clear current session)"
       @click="goHome"
     >
@@ -65,8 +104,8 @@ async function goHome() {
     </button>
 
     <!-- model -->
-    <label class="flex min-w-0 max-w-full items-center gap-1.5 text-xs text-gray-400">
-      Model
+    <label class="flex min-w-0 max-w-full flex-col gap-0.5">
+      <span class="text-[11px] leading-tight text-gray-400">Model</span>
       <select
         v-model="pipeline.model"
         class="min-w-0 max-w-full bg-gray-800 border border-gray-700 rounded px-2 py-1 text-sm text-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
@@ -79,10 +118,10 @@ async function goHome() {
 
     <!-- retry model: page-fit edits + job-posting declutter -->
     <label
-      class="flex min-w-0 max-w-full items-center gap-1.5 text-xs text-gray-400"
+      class="flex min-w-0 max-w-full flex-col gap-0.5"
       title="Model for the page-fit retries (automatic and manual) and for decluttering the job posting. These calls only trim to fit, so a lighter model usually does fine."
     >
-      Retry&nbsp;model
+      <span class="text-[11px] leading-tight text-gray-400">Retry model</span>
       <select
         v-model="pipeline.retryModel"
         class="min-w-0 max-w-full bg-gray-800 border border-gray-700 rounded px-2 py-1 text-sm text-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
@@ -95,8 +134,8 @@ async function goHome() {
     </label>
 
     <!-- moddeg -->
-    <label class="flex items-center gap-1.5 text-xs text-gray-400">
-      Mod&nbsp;Deg
+    <label class="flex flex-col gap-0.5">
+      <span class="text-[11px] leading-tight text-gray-400">Mod deg</span>
       <select
         v-model="pipeline.moddeg"
         class="bg-gray-800 border border-gray-700 rounded px-2 py-1 text-sm text-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
@@ -105,29 +144,9 @@ async function goHome() {
       </select>
     </label>
 
-    <!-- faux -->
-    <label class="flex items-center gap-1.5 text-xs text-gray-400 cursor-pointer select-none">
-      <input
-        v-model="pipeline.faux"
-        type="checkbox"
-        class="accent-blue-500 w-3.5 h-3.5"
-      />
-      Faux
-    </label>
-
-    <!-- quick label -->
-    <label class="flex items-center gap-1.5 text-xs text-gray-400 cursor-pointer select-none" title="When on, you can type a custom name right after marking a selection">
-      <input
-        v-model="pipeline.quickLabel"
-        type="checkbox"
-        class="accent-blue-500 w-3.5 h-3.5"
-      />
-      Quick&nbsp;label
-    </label>
-
     <!-- pages -->
-    <label class="flex items-center gap-1.5 text-xs text-gray-400">
-      Pages
+    <label class="flex flex-col gap-0.5">
+      <span class="text-[11px] leading-tight text-gray-400">Pages</span>
       <input
         :value="pipeline.pages ?? ''"
         type="number"
@@ -141,18 +160,74 @@ async function goHome() {
       />
     </label>
 
-    <!-- spacer -->
-    <div class="flex-1 min-w-0" />
+    <div class="grid shrink-0 grid-flow-col grid-rows-2 items-center gap-x-3 gap-y-1">
+      <label class="flex items-center gap-1.5 text-xs text-gray-400 cursor-pointer select-none">
+        <input
+          v-model="pipeline.faux"
+          type="checkbox"
+          class="accent-blue-500 w-3.5 h-3.5"
+        />
+        Faux
+      </label>
+      <label class="flex items-center gap-1.5 text-xs text-gray-400 cursor-pointer select-none" title="When on, you can type a custom name right after marking a selection">
+        <input
+          v-model="pipeline.quickLabel"
+          type="checkbox"
+          class="accent-blue-500 w-3.5 h-3.5"
+        />
+        Quick&nbsp;label
+      </label>
+      <button
+        type="button"
+        :disabled="!session.hasSession"
+        title="Clear Job Posting, Final Instructions, and Cover Letter Instructions. Restore models, Mod Deg, Faux, Quick label, page targets, and Auto-Generate Cover Letter."
+        class="flex items-center gap-1.5 rounded text-xs text-gray-400 transition-colors enabled:cursor-pointer enabled:hover:text-gray-200 focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-40"
+        @click="requestSessionReset('defaults')"
+      >
+        <img src="/default-settings.png" alt="" class="size-4 object-contain" draggable="false" />
+        Default settings
+      </button>
+      <button
+        type="button"
+        :disabled="!session.hasSession"
+        title="Clear Job Posting, Final Instructions, and Cover Letter Instructions. Restore Mod Deg and Faux."
+        class="flex items-center gap-1.5 rounded text-xs text-gray-400 transition-colors enabled:cursor-pointer enabled:hover:text-gray-200 focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-40"
+        @click="requestSessionReset('session')"
+      >
+        <svg aria-hidden="true" class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 12a9 9 0 1 1 2.6 6.4M3 5v7h7" />
+        </svg>
+        Reset session
+      </button>
+    </div>
 
-    <p
-      v-if="pipeline.error"
-      class="text-[11px] text-red-400 max-w-md truncate mr-2"
-      :title="pipeline.error"
-    >
-      {{ pipeline.error }}
-    </p>
+    <!-- Right side. basis-0 + grow: it takes whatever width is left, and only
+         the mute + run buttons count toward wrapping. Status and error text
+         shrink and truncate inside it instead of pushing the button down. -->
+    <div class="flex min-w-fit flex-1 basis-0 items-stretch justify-end gap-2">
+      <div
+        v-if="pipeline.error || (pipeline.isTailoring && pipeline.activeRun)"
+        class="flex w-0 min-w-0 flex-1 flex-col items-end justify-center text-right leading-tight"
+      >
+        <p
+          v-if="pipeline.error"
+          class="max-w-full truncate text-[11px] text-red-400"
+          :title="pipeline.error"
+        >
+          {{ pipeline.error }}
+        </p>
+        <!-- while tailoring: live stage (full text on hover) -->
+        <p
+          v-if="pipeline.isTailoring && pipeline.activeRun"
+          class="max-w-full truncate text-xs text-gray-400"
+          :title="pipeline.activeRun.stage"
+        >
+          {{ pipeline.activeRun.stage }}…
+        </p>
+      </div>
 
-    <div class="relative flex shrink-0 items-stretch gap-2">
+      <!-- relative wrapper anchors the "reply ignored" popup to the mute button -->
+      <div class="relative flex shrink-0">
       <!-- popup left of the mute button: a cancelled run's LLM reply came back
            and was thrown away. Absolutely positioned so it never shifts the bar. -->
       <Transition name="ignored-pop">
@@ -188,17 +263,9 @@ async function goHome() {
           <path v-else d="M15.5 8.5a5 5 0 0 1 0 7m3-10a9 9 0 0 1 0 13" />
         </svg>
       </button>
-
-      <!-- while tailoring: live stage + elapsed, and the button becomes Cancel -->
-      <!-- stage label only where there's room; the Cancel button always fits -->
-      <div
-        v-if="pipeline.isTailoring && pipeline.activeRun"
-        class="hidden xl:flex items-center text-xs text-gray-400 max-w-xs min-w-0"
-        :title="pipeline.activeRun.stage"
-      >
-        <span class="truncate">{{ pipeline.activeRun.stage }}…</span>
       </div>
 
+      <!-- while tailoring the button becomes Cancel (with elapsed time) -->
       <button
         v-if="pipeline.isTailoring"
         type="button"
@@ -226,6 +293,39 @@ async function goHome() {
         <span>Tailor Resume</span>
       </button>
     </div>
+
+    <dialog
+      ref="resetDialog"
+      aria-labelledby="reset-session-title"
+      aria-describedby="reset-session-description"
+      class="fixed inset-0 m-auto w-[calc(100%_-_2rem)] max-w-sm rounded-lg border border-gray-700 bg-gray-900 p-5 text-gray-200 shadow-xl backdrop:bg-black/60"
+    >
+      <h2 id="reset-session-title" class="text-base font-semibold">
+        {{ pendingReset?.mode === 'defaults' ? 'Apply default settings?' : 'Reset this session?' }}
+      </h2>
+      <p id="reset-session-description" class="mt-2 text-sm text-gray-400">
+        This clears the Job Posting, Final Instructions, and saved Cover Letter Instructions.
+        <template v-if="pendingReset?.mode === 'defaults'">Model choices and tailoring controls return to their defaults.</template>
+        <template v-else>Mod Deg and Faux return to their defaults.</template>
+      </p>
+      <label class="mt-4 flex cursor-pointer items-start gap-2 text-sm text-gray-300">
+        <input v-model="rememberReset" type="checkbox" class="mt-0.5 accent-blue-500" />
+        <span>Skip this confirmation for this session for {{ RESET_CONFIRM_DAYS }} days</span>
+      </label>
+      <div class="mt-5 flex justify-end gap-2">
+        <button
+          autofocus
+          type="button"
+          class="cursor-pointer rounded-md px-3 py-1.5 text-sm text-gray-300 hover:bg-gray-800 focus-visible:ring-2 focus-visible:ring-blue-500"
+          @click="resetDialog?.close()"
+        >Cancel</button>
+        <button
+          type="button"
+          class="cursor-pointer rounded-md bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-blue-500 focus-visible:ring-2 focus-visible:ring-blue-500"
+          @click="confirmSessionReset"
+        >Reset</button>
+      </div>
+    </dialog>
   </header>
 </template>
 

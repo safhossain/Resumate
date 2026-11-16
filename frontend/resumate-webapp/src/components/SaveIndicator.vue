@@ -3,10 +3,13 @@ defineProps<{ state: 'idle' | 'saving' | 'error' }>()
 </script>
 
 <template>
+  <!-- `relative` is required: the sr-only text below is position:absolute.
+       Without a positioned ancestor it anchors to the page, escapes the
+       sidebar's scroll clipping, and makes the whole page scroll. -->
   <span
     role="status"
     aria-live="polite"
-    class="inline-flex h-3 w-5 shrink-0 items-center justify-center text-gray-500"
+    class="relative inline-flex h-3 w-5 shrink-0 items-center justify-center text-gray-500"
     :title="state === 'saving' ? 'Saving changes…' : state === 'error' ? 'Not saved. Edit or leave the field to retry.' : undefined"
   >
     <span v-if="state === 'saving'" class="inline-flex items-center gap-[3px]" aria-hidden="true">

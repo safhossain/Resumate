@@ -199,7 +199,8 @@ async function onRemove() {
       title="Start cover-letter generation automatically after each resume tailoring output"
     >
       <input
-        v-model="pipeline.autoGenCl"
+        :checked="pipeline.autoGenCl"
+        @change="pipeline.setAutoGenCl(($event.target as HTMLInputElement).checked)"
         type="checkbox"
         class="accent-teal-500 w-3.5 h-3.5"
       />

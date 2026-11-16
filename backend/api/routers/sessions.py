@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
 
 from ..models import (
+    DEFAULT_AUTO_GENERATE_COVER_LETTER,
     CoverLetterInfo,
     DocumentElement,
     JinjaHazard,
@@ -53,6 +54,9 @@ def get_session(session_id: str):
         acc=data.get("acc", ""),
         additional_instructions=data.get("additional_instructions", ""),
         cl_instructions=data.get("cl_instructions", ""),
+        auto_generate_cover_letter=data.get(
+            "auto_generate_cover_letter", DEFAULT_AUTO_GENERATE_COVER_LETTER,
+        ),
         model_prefs=data.get("model_prefs") or {},
         jinja_hazards=[JinjaHazard(**h) for h in data.get("jinja_hazards", [])],
         hidden_hazard_count=data.get("hidden_hazard_count", 0),
@@ -149,6 +153,23 @@ class ClInstructionsUpdateRequest(BaseModel):
 def update_session_cl_instructions(session_id: str, body: ClInstructionsUpdateRequest):
     try:
         session_store.update_session(session_id, {"cl_instructions": body.cl_instructions})
+    except FileNotFoundError:
+        raise HTTPException(404, "Session not found")
+    return {"ok": True}
+
+
+class AutoGenerateCoverLetterUpdateRequest(BaseModel):
+    auto_generate_cover_letter: StrictBool
+
+
+@router.patch("/sessions/{session_id}/auto-generate-cover-letter")
+def update_session_auto_generate_cover_letter(
+    session_id: str, body: AutoGenerateCoverLetterUpdateRequest,
+):
+    try:
+        session_store.update_session(
+            session_id, {"auto_generate_cover_letter": body.auto_generate_cover_letter},
+        )
     except FileNotFoundError:
         raise HTTPException(404, "Session not found")
     return {"ok": True}

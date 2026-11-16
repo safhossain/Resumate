@@ -244,6 +244,7 @@ export interface SessionDetail {
   acc: string
   additional_instructions: string
   cl_instructions: string
+  auto_generate_cover_letter: boolean
   model_prefs: ModelPrefs
   jinja_hazards: JinjaHazard[]
   hidden_hazard_count: number
@@ -483,6 +484,18 @@ export function updateSessionClInstructions(
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ cl_instructions: clInstructions }),
+  })
+}
+
+export function updateSessionAutoGenerateCoverLetter(
+  sessionId: string,
+  autoGenerateCoverLetter: boolean,
+): Promise<{ ok: boolean }> {
+  return request(`/sessions/${sessionId}/auto-generate-cover-letter`, {
+    method: 'PATCH',
+    keepalive: true,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ auto_generate_cover_letter: autoGenerateCoverLetter }),
   })
 }
 

@@ -894,21 +894,17 @@ watch(
 
 <template>
   <div class="relative flex h-full bg-gray-900">
-    <!-- rendered resume — independent vertical scroll -->
+    <!-- left column: document switcher on top, the scrolling document below.
+         The switcher sits OUTSIDE the scroll container so the scrollbar starts
+         at its bottom edge instead of running up to the navbar. -->
+    <div class="flex min-w-0 flex-1 flex-col">
+    <!-- document bar: resume ⇄ cover letter tabs (once a cover letter is
+         uploaded), the file name, and the Help button when the pane is minimized -->
     <div
-      class="relative flex-1 min-w-0 overflow-auto"
-      ref="viewerEl"
-      @mouseup="onMouseUp"
-      @click="onViewerClick"
-      @mouseover="onViewerMouseOver"
-      @mouseleave="onViewerMouseLeave"
-      @contextmenu="onViewerContextMenu"
+      v-if="session.hasSession"
+      class="z-40 flex flex-shrink-0 items-center gap-1 px-4 pt-2 pb-1.5 bg-gray-900/95 backdrop-blur border-b border-gray-800"
     >
-    <!-- document switcher (resume ⇄ cover letter) -->
-    <div
-      v-if="session.hasSession && session.hasCoverLetterUpload"
-      class="sticky top-0 z-40 flex items-center gap-1 px-4 pt-2 pb-1.5 bg-gray-900/95 backdrop-blur border-b border-gray-800"
-    >
+      <template v-if="session.hasCoverLetterUpload">
       <button
         class="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-1 rounded transition-colors"
         :class="!session.viewingCoverLetter
@@ -927,12 +923,43 @@ watch(
       >
         Cover Letter
       </button>
-      <span class="text-[10px] text-gray-600 ml-2 truncate">
+      </template>
+      <!-- py-1 matches the tab buttons so the bar keeps one height either way -->
+      <span
+        class="min-w-0 truncate py-1 text-[10px] text-gray-600"
+        :class="session.hasCoverLetterUpload ? 'ml-2' : ''"
+      >
         {{ session.viewingCoverLetter
           ? session.coverLetter?.original_filename
           : session.originalFilename }}
       </span>
+      <!-- expand the minimized help pane; lives here (not floating over the
+           document) so it never covers the document's scrollbar -->
+      <button
+        v-if="!howToUseOpen"
+        type="button"
+        class="ml-auto flex flex-shrink-0 items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-gray-500 transition-colors hover:bg-gray-800 hover:text-gray-300"
+        title="Show how to use"
+        aria-label="Show how to use panel"
+        @click="howToUseOpen = true"
+      >
+        <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="15 18 9 12 15 6" />
+        </svg>
+        Help
+      </button>
     </div>
+
+    <!-- rendered resume — independent vertical scroll -->
+    <div
+      class="relative min-h-0 min-w-0 flex-1 overflow-auto"
+      ref="viewerEl"
+      @mouseup="onMouseUp"
+      @click="onViewerClick"
+      @mouseover="onViewerMouseOver"
+      @mouseleave="onViewerMouseLeave"
+      @contextmenu="onViewerContextMenu"
+    >
 
     <!-- Jinja-hazard warning banner (sticky so it stays visible while scrolling) -->
     <div
@@ -1176,12 +1203,14 @@ watch(
       />
     </template>
     </div>
+    </div><!-- /left column (switcher + scrolling document) -->
 
-    <!-- expand tab (visible when how-to pane is minimized) -->
+    <!-- expand tab for the empty start view only (no document, so nothing to
+         scroll); with a session open the Help button lives in the document bar -->
     <button
-      v-if="!howToUseOpen"
+      v-if="!howToUseOpen && !session.hasSession"
       type="button"
-      class="absolute right-0 top-1/2 z-30 -translate-y-1/2 flex items-center gap-1 rounded-l-md border border-r-0 border-gray-700 bg-gray-800/95 px-1.5 py-2.5 text-[10px] font-semibold uppercase tracking-wider text-gray-400 shadow-lg backdrop-blur transition-colors hover:bg-gray-700 hover:text-gray-200"
+      class="absolute right-0 top-4 z-30 flex items-center gap-1 rounded-l-md border border-r-0 border-gray-700 bg-gray-800/95 px-1.5 py-2.5 text-[10px] font-semibold uppercase tracking-wider text-gray-400 shadow-lg backdrop-blur transition-colors hover:bg-gray-700 hover:text-gray-200"
       title="Show how to use"
       aria-label="Show how to use panel"
       @click="howToUseOpen = true"
