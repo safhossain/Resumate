@@ -44,7 +44,19 @@ check succeeds: Vite is up before uvicorn finishes importing.
 - The upload box and saved-session list start expanded; the chevron collapses
   both into one row. Collapse state is local to the panel.
 - A session row's star toggles `starred` without opening it; starred sessions
-  list first, each group in session-ID order. A new upload refreshes the list.
+  list first, each group most recently updated first. A new upload refreshes
+  the list. Hovering a row shows its file name and last update.
+- **Session names are unique** (case and extra spaces ignored). A new upload
+  is named after its file without the extension. If that name is taken, the
+  **Name this session** dialog asks for another: it checks as you type,
+  **Generate** adds the local date and time (`_YYYY-MM-DD_HHmm`, then `-2`,
+  ...), and **Cancel** creates nothing. A 409 from the server (someone took
+  the name meanwhile) reopens the dialog with its message.
+- **Rename**: the pencil on a row opens an inline box. Enter saves; Esc,
+  click-away or blur cancels. Taken names are refused (409).
+- Sessions saved before names were unique can share one; they carry an amber
+  **duplicate name** tag until one is renamed. The current-session line shows
+  the name, with the file name on hover.
 
 ## Two documents (`activeDoc`)
 

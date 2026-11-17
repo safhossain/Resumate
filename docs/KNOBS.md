@@ -50,7 +50,7 @@ right area, and run `--check`. If you remove or rename one, do both sides.
 | Templates and formats | template.cli, delimiters, sentinel.remove, sentinel.tex_macro, escape.latex, escape.xml, formats.upload |
 | Privacy and placeholders | reserved.keys, reserved.date_format, placeholder.key_rules, placeholder.autoname, cover_letter.marker, sensitive_scan.min_len |
 | Webapp UI | ui.quick_label.default, ui.auto_cover_letter.default, ui.session_reset.remember, ui.how_to_use.open, ui.output_panel.size, ui.autosave.debounce, ui.toast.durations, ui.api_health, ui.highlight.colors, branding |
-| Dev, storage, CLI | dev.ports, storage.sessions_dir, cli.paths, cli.default_posting, cli.default_format, test.matrix |
+| Dev, storage, CLI | dev.ports, storage.sessions_dir, session.name_max, cli.paths, cli.default_posting, cli.default_format, test.matrix |
 
 ## LLM and models
 
@@ -563,6 +563,12 @@ Where webapp sessions live: one folder per session with `session.json`,
 original/template files and `runs/<run_id>/` (each run's template snapshot and
 outputs; `outputs/` and `outputs_cl/` hold outputs from before runs existed).
 Also served read-only at `/api/static/sessions`. Gitignored.
+
+### session.name_max
+Longest session name accepted (120 characters), on upload and rename. Names
+are unique across sessions, compared without case or extra spaces.
+- **Mirror:** `SESSION_NAME_MAX` in `frontend/resumate-webapp/src/utils/sessionNames.ts`
+  (length limit of the name dialog and the rename box).
 
 ### cli.paths
 CLI input and output locations: master templates, `fields.json`

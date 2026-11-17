@@ -53,7 +53,7 @@ UI:     http://localhost:5173
 
 The UI comes up before the API on a cold start; it polls `/api/health` and shows "Loading sessions…" until the backend has finished importing, then loads models + saved sessions automatically.
 
-Click the star next to a saved session to pin it above unstarred sessions. A filled star marks a pinned session, and clicking it again removes the star. Stars are saved across reloads. Use the up arrow in the upload box's top-right corner to collapse it and the saved-session list together. The compact **Upload · Saved sessions** row has a down arrow to bring both back. The panel starts expanded every time the app opens.
+Each session gets a unique name, taken from the uploaded file name. If another session already has that name, you are asked for a new one (or click **Generate** to add the date and time). Use the pencil next to a saved session to rename it; older sessions that share a name are tagged **duplicate name** until you rename one. Click the star next to a saved session to pin it above unstarred sessions. A filled star marks a pinned session, and clicking it again removes the star. Stars are saved across reloads. Use the up arrow in the upload box's top-right corner to collapse it and the saved-session list together. The compact **Upload · Saved sessions** row has a down arrow to bring both back. The panel starts expanded every time the app opens.
 
 In a `.docx`, text in headers, footers and text boxes isn't shown in the viewer, so it can't be marked. It is kept in your output exactly as it is and is never sent to the LLM; the viewer shows a short note when the document has any.
 

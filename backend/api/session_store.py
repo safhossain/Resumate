@@ -13,8 +13,10 @@ from __future__ import annotations
 import functools
 import json
 import os
+import re
 import threading
 import time
+import unicodedata
 import uuid
 import shutil
 from pathlib import Path
@@ -420,21 +422,122 @@ def mark_cover_letter_stale(session_id: str) -> None:
     _save(session_id, data)
 
 
+# ── session names ───────────────────────────────────────────────────
+#
+# A session's name is display-only: folders, paths, runs and URLs all use
+# ``session_id``. Names are unique across sessions, compared without case
+# and without surrounding or repeated whitespace. Sessions saved before
+# names existed have ``name: null``; their effective name is the uploaded
+# file name without its extension (``effective_name``), so duplicates among
+# them show up without a migration.
+
+# KNOB session.name_max: longest session name accepted (upload + rename)
+SESSION_NAME_MAX = 120
+
+# Guards "is this name free?" + the write that claims it, across sessions.
+# Lock order: always take this BEFORE any per-session lock, never while
+# holding one (``name_owner`` takes per-session locks while holding it).
+_NAMES_LOCK = threading.RLock()
+
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+_SPACES = re.compile(r"\s+")
+
+
+def names_lock() -> threading.RLock:
+    """The lock to hold around a name check and the save that claims it."""
+    return _NAMES_LOCK
+
+
+def clean_session_name(raw: str) -> str:
+    """Normalize a user-typed name; ValueError when empty or too long."""
+    name = unicodedata.normalize("NFC", raw or "")
+    name = _SPACES.sub(" ", _CONTROL_CHARS.sub(" ", name)).strip()
+    if not name:
+        raise ValueError("Session name cannot be empty")
+    if len(name) > SESSION_NAME_MAX:
+        raise ValueError(f"Session name is longer than {SESSION_NAME_MAX} characters")
+    return name
+
+
+def session_name_key(name: str) -> str:
+    """Comparison key: names equal under this key count as duplicates."""
+    name = unicodedata.normalize("NFC", name or "")
+    return _SPACES.sub(" ", name).strip().casefold()
+
+
+def default_session_name(filename: str) -> str:
+    """Auto-name from an uploaded file name: the name without its extension."""
+    stem = Path(filename or "").stem.strip()
+    return stem[:SESSION_NAME_MAX] or "Untitled"
+
+
+def effective_name(data: dict) -> str:
+    """The saved name, or the auto-name for sessions saved before names."""
+    return data.get("name") or default_session_name(data.get("original_filename") or "")
+
+
+def _read_session_file(sf: Path) -> dict | None:
+    with session_lock(sf.parent.name):
+        try:
+            with open(sf, encoding="utf-8") as f:
+                return json.load(f)
+        except (FileNotFoundError, json.JSONDecodeError):
+            return None
+
+
+def name_owner(name: str, exclude: str | None = None) -> str | None:
+    """session_id of a session (other than *exclude*) already using *name*."""
+    key = session_name_key(name)
+    if not SESSIONS_DIR.exists():
+        return None
+    for sdir in SESSIONS_DIR.iterdir():
+        sf = sdir / "session.json"
+        if sdir.name == exclude or not sf.exists():
+            continue
+        data = _read_session_file(sf)
+        if data and session_name_key(effective_name(data)) == key:
+            return data.get("session_id", sdir.name)
+    return None
+
+
+class SessionNameTaken(ValueError):
+    """Another session already uses this name."""
+
+
+def set_name(session_id: str, raw_name: str) -> str:
+    """Rename a session; returns the stored name.
+
+    Raises ``FileNotFoundError`` (no session), ``SessionNameTaken`` (another
+    session uses it) or ``ValueError`` (empty / too long). Does not touch
+    ``updated_at``: renaming is not an edit that should reorder the list.
+    """
+    name = clean_session_name(raw_name)
+    with _NAMES_LOCK:
+        if name_owner(name, exclude=session_id):
+            raise SessionNameTaken(f"A session named '{name}' already exists")
+        with session_lock(session_id):
+            data = _load(session_id)
+            data["name"] = name
+            _save(session_id, data, touch_updated_at=False)
+    return name
+
+
 def list_sessions() -> list[dict]:
+    """Session summaries: starred first, then most recently updated."""
     if not SESSIONS_DIR.exists():
         return []
     sessions: list[dict] = []
-    for sdir in sorted(SESSIONS_DIR.iterdir()):
+    for sdir in SESSIONS_DIR.iterdir():
         sf = sdir / "session.json"
         if not sf.exists():
             continue
-        with session_lock(sdir.name):
-            with open(sf, encoding="utf-8") as f:
-                data = json.load(f)
+        data = _read_session_file(sf)
+        if data is None:
+            continue
         sessions.append(
             {
                 "session_id": data["session_id"],
-                "name": data.get("name"),
+                "name": effective_name(data),
                 "file_format": data["file_format"],
                 "original_filename": data["original_filename"],
                 "placeholder_count": len(data.get("placeholders", {})),
@@ -443,6 +546,7 @@ def list_sessions() -> list[dict]:
                 "starred": data.get("starred", False),
             }
         )
+    sessions.sort(key=lambda session: session["updated_at"], reverse=True)
     sessions.sort(key=lambda session: not session["starred"])
     return sessions
 

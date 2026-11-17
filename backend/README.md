@@ -19,10 +19,12 @@ Python core shared by the CLI and the webapp API. Start with the root
   (`api/runs.py`); session state is read and written only through
   `api/session_store.py`.
 
-`GET /api/sessions` lists starred sessions first, preserving the existing
-order within each group. `PATCH /api/sessions/{session_id}/starred` saves the
-boolean `starred` flag without changing `updated_at`. Older sessions default
-to unstarred.
+`GET /api/sessions` lists starred sessions first, then the most recently
+updated. `PATCH /api/sessions/{session_id}/starred` saves the boolean
+`starred` flag without changing `updated_at`. Older sessions default to
+unstarred. Session names are unique: `POST /api/upload` (optional `name`
+form field) and `PATCH /api/sessions/{session_id}/name` answer 409 for a
+name another session already uses. Renaming does not change `updated_at`.
 
 ## Pipeline
 

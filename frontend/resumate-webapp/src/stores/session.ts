@@ -20,6 +20,7 @@ import {
   listSessions as apiListSessions,
   getSession as apiGetSession,
   updateSessionStarred as apiUpdateSessionStarred,
+  renameSession as apiRenameSession,
   deleteSession as apiDeleteSession,
   deleteAllSessions as apiDeleteAllSessions,
   uploadCoverLetter as apiUploadCl,
@@ -27,6 +28,7 @@ import {
   waitForApi,
 } from '../api/client'
 import { showFlash } from '../utils/flash'
+import { cleanSessionName, sessionNameKey } from '../utils/sessionNames'
 
 /** Delay after the last keystroke before a sensitive value is saved. */
 // Sensitive-value edits save after a short pause (kept shorter than the text boxes).
@@ -59,8 +61,17 @@ export function rebuildPreservingOrder<T>(
   return rebuilt
 }
 
+/** The API's list order: starred first, then most recently updated. */
+function sortSessions(list: SessionSummary[]): SessionSummary[] {
+  return [...list].sort(
+    (a, b) => Number(b.starred) - Number(a.starred) || b.updated_at.localeCompare(a.updated_at),
+  )
+}
+
 export const useSessionStore = defineStore('session', () => {
   const sessionId = ref<string | null>(null)
+  /** Unique, display-only name of the open session. */
+  const sessionName = ref<string>('')
   const fileFormat = ref<string>('')
   const originalFilename = ref<string>('')
   const renderedHtml = ref<string>('')
@@ -110,6 +121,25 @@ export const useSessionStore = defineStore('session', () => {
   }
 
   const hasSession = computed(() => sessionId.value !== null)
+
+  /** True when another saved session (not *excludeId*) already uses *name*. */
+  function isSessionNameTaken(name: string, excludeId?: string | null): boolean {
+    const key = sessionNameKey(name)
+    return savedSessions.value.some(
+      (s) => s.session_id !== excludeId && sessionNameKey(s.name) === key,
+    )
+  }
+
+  /** Sessions saved before names were unique can still share one; the list
+   * tags them so they can be renamed. */
+  const duplicateNameIds = computed(() => {
+    const byKey = new Map<string, string[]>()
+    for (const s of savedSessions.value) {
+      const key = sessionNameKey(s.name)
+      byKey.set(key, [...(byKey.get(key) ?? []), s.session_id])
+    }
+    return new Set([...byKey.values()].filter((ids) => ids.length > 1).flat())
+  })
   const placeholderList = computed(() => Object.values(placeholders.value))
   const tailorPlaceholders = computed(() =>
     placeholderList.value.filter((p) => p.type === 'tailor'),
@@ -175,6 +205,7 @@ export const useSessionStore = defineStore('session', () => {
 
   function reset() {
     sessionId.value = null
+    sessionName.value = ''
     fileFormat.value = ''
     originalFilename.value = ''
     renderedHtml.value = ''
@@ -189,11 +220,13 @@ export const useSessionStore = defineStore('session', () => {
     activeDoc.value = 'resume'
   }
 
-  async function upload(file: File) {
+  /** Upload *file* as a new session called *name* (409 if the name is taken). */
+  async function upload(file: File, name: string) {
     isUploading.value = true
     try {
-      const res = await apiUpload(file)
+      const res = await apiUpload(file, cleanSessionName(name))
       sessionId.value = res.session_id
+      sessionName.value = res.name
       fileFormat.value = res.file_format
       originalFilename.value = file.name
       renderedHtml.value = res.rendered_html
@@ -467,15 +500,23 @@ export const useSessionStore = defineStore('session', () => {
     pendingSessionStars.value.add(id)
     try {
       await apiUpdateSessionStarred(id, starred)
-      // Match the API order: stars first, then the existing session-ID order.
-      savedSessions.value = savedSessions.value
-        .map((s) => s.session_id === id ? { ...s, starred } : s)
-        .sort((a, b) => Number(b.starred) - Number(a.starred) || a.session_id.localeCompare(b.session_id))
+      savedSessions.value = sortSessions(
+        savedSessions.value.map((s) => s.session_id === id ? { ...s, starred } : s),
+      )
     } catch {
       showFlash('Could not update the session star. Try again.', 'error')
     } finally {
       pendingSessionStars.value.delete(id)
     }
+  }
+
+  /** Rename a saved session. Throws on failure (409: name taken). */
+  async function renameSession(id: string, name: string) {
+    const res = await apiRenameSession(id, cleanSessionName(name))
+    savedSessions.value = savedSessions.value.map((s) =>
+      s.session_id === id ? { ...s, name: res.name } : s,
+    )
+    if (sessionId.value === id) sessionName.value = res.name
   }
 
   /**
@@ -506,6 +547,7 @@ export const useSessionStore = defineStore('session', () => {
   async function loadSession(id: string) {
     const data = await apiGetSession(id)
     sessionId.value = data.session_id
+    sessionName.value = data.name
     fileFormat.value = data.file_format
     originalFilename.value = data.original_filename
     renderedHtml.value = data.rendered_html
@@ -554,6 +596,10 @@ export const useSessionStore = defineStore('session', () => {
 
   return {
     sessionId,
+    sessionName,
+    isSessionNameTaken,
+    duplicateNameIds,
+    renameSession,
     fileFormat,
     originalFilename,
     renderedHtml,

@@ -4,7 +4,7 @@ import html as html_mod
 import re
 from pathlib import Path
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
 from ..models import DocumentElement, JinjaHazard, UploadResponse
 from .. import session_store
@@ -284,8 +284,15 @@ def _process_tex(file_path: Path) -> tuple[str, list[dict], str, str | None]:
 # ── endpoint ───────────────────────────────────────────────────────
 
 
+def _name_taken(name: str) -> HTTPException:
+    return HTTPException(
+        409,
+        f"A session named '{name}' already exists. Choose a different name.",
+    )
+
+
 @router.post("/upload", response_model=UploadResponse)
-def upload_file(file: UploadFile = File(...)):
+def upload_file(file: UploadFile = File(...), name: str | None = Form(None)):
     filename = file.filename or "upload"
     suffix = Path(filename).suffix.lower()
 
@@ -298,6 +305,17 @@ def upload_file(file: UploadFile = File(...)):
 
     format_map = {".docx": "docx", ".txt": "txt", ".tex": "tex"}
     file_format = format_map[suffix]
+
+    # Session names are unique (session_store). Refuse a taken name before
+    # doing any work; the authoritative check happens again at save time.
+    try:
+        session_name = session_store.clean_session_name(
+            name if name is not None else session_store.default_session_name(filename)
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if session_store.name_owner(session_name):
+        raise _name_taken(session_name)
 
     import uuid
     from datetime import datetime, timezone
@@ -335,7 +353,7 @@ def upload_file(file: UploadFile = File(...)):
     now = datetime.now(timezone.utc).isoformat()
     session_data = {
         "session_id": temp_id,
-        "name": None,
+        "name": session_name,
         "file_format": file_format,
         "original_filename": filename,
         "created_at": now,
@@ -355,10 +373,19 @@ def upload_file(file: UploadFile = File(...)):
         # (body-paragraphs-only) semantics at template-generation time.
         "docx_structure": "v2",
     }
-    session_store._save(temp_id, session_data)
+    # Check and claim the name together, so two uploads can't both take it.
+    # (Processing above can take a while for .tex, so it runs unlocked.)
+    with session_store.names_lock():
+        if session_store.name_owner(session_name, exclude=temp_id):
+            import shutil
+
+            shutil.rmtree(sdir, ignore_errors=True)
+            raise _name_taken(session_name)
+        session_store._save(temp_id, session_data)
 
     return UploadResponse(
         session_id=temp_id,
+        name=session_name,
         rendered_html=rendered_html,
         raw_text=raw_text,
         document_structure=[DocumentElement(**s) for s in structure],

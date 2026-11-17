@@ -123,6 +123,8 @@ python -m backend.main -h           # CLI help; `examples` prints usage examples
     `python scripts/check_resume_entries.py`, and
     `python scripts/check_page_fit_policy.py` exercise observed line targets,
     structural removal guards, edit planning, the verify loop and undo step.
+  - `python scripts/check_session_names.py` checks unique session names
+    (upload, rename, legacy duplicates, list order) in a temporary folder.
   - `python -m backend.main ... -o stream` prints the raw LLM reply without
     writing files.
   - `python -m backend.main -n -f tex` renders without calling the LLM.

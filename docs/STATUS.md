@@ -39,6 +39,11 @@ runs; the UI reports the run as lost.
 
 ## Decisions
 
+- **Unique session names (2026-11-17).** Names are display-only (everything
+  else keys on `session_id`), so making them unique needed no data
+  migration: sessions saved before this keep `name: null` and show the file
+  name without its extension, tagged "duplicate name" when they collide.
+  New uploads ask for another name when theirs is taken; rows can be renamed.
 - **Planned, verified page fitting (2026-11-16).** Each page-fit run plans
   the fewest, cheapest one-line edits from the measured overflow, lets the
   retry model edit only those keys, re-renders and verifies, and repeats up
@@ -65,6 +70,15 @@ runs; the UI reports the run as lost.
 3. **PDF input**: `file_type_pdf.py` is a stub.
 4. **Table actions for the resume**: the protocol exists but is wired only for
    cover letters.
+5. **Replace a document's file, keep its placeholders** (resume and cover
+   letter): diff the old and new `raw_text`, shift placeholders that sit in
+   unchanged text, update ones edited inside, re-attach moved ones, and park
+   the rest in a "needs re-marking" tray. Block runs while a sensitive
+   placeholder is detached; freeze pre-run outputs' templates first; keep
+   each previous file for Undo. A probe on real sessions carried 27 of 28
+   resume placeholders and 19 of 19 cover-letter ones automatically.
+6. **Document library**: resumes and cover letters as their own entities,
+   linked from sessions, so one mapped cover letter serves many sessions.
 
 ## To do (later)
 

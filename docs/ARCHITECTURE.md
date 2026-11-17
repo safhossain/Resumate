@@ -198,9 +198,20 @@ Routes (all under `/api`):
 | placeholders | `POST /placeholder`; `PATCH /placeholder/{sid}/reorder`; `PATCH /placeholder/{sid}/{key}/resize`, `/rename`, `/type`, `/value`; `DELETE /placeholder/{sid}/{key}` (all take `?doc=`) |
 | tailor | `POST /generate-template`; `POST /tailor`, `POST /retry` (202 runs); `GET /models` |
 | cover_letter | `POST /cover-letter/upload`; `DELETE /cover-letter/{sid}`; `GET /cover-letter/voice-guide`; `POST /cover-letter/generate` (202 run) |
-| sessions | `GET /sessions`, `GET /sessions/{sid}`; `POST /sessions/{sid}/save`; `PATCH /sessions/{sid}/starred`, `/acc`, `/additional-instructions`, `/cl-instructions`, `/model-prefs`, `/auto-generate-cover-letter`; `DELETE /sessions/{sid}`, `/sessions/all` |
+| sessions | `GET /sessions`, `GET /sessions/{sid}`; `PATCH /sessions/{sid}/name`, `/starred`, `/acc`, `/additional-instructions`, `/cl-instructions`, `/model-prefs`, `/auto-generate-cover-letter`; `DELETE /sessions/{sid}`, `/sessions/all` |
 | output | `GET /output/{sid}/{oid}/preview`, `/download`, `/download/stage/{stage}`, `/download/stage/{stage}/tex` |
 | runs | `GET /runs/{rid}`; `POST /runs/{rid}/cancel`; `GET /sessions/{sid}/active-run` |
+
+Session names: `name` is display-only (folders, paths, runs and URLs use
+`session_id`) and unique across sessions, compared without case or extra
+spaces (`session_store.session_name_key`). `POST /upload` takes an optional
+`name` form field (default: the file name without its extension) and
+`PATCH /sessions/{sid}/name` renames; both answer 409 for a taken name. The
+check and the save that claims a name hold one cross-session lock
+(`names_lock`), always taken before any per-session lock. Sessions saved
+before names existed have `name: null`; `effective_name` gives them the
+auto-name, so the API always returns a name and old duplicates are visible
+without a migration.
 
 Session fields added by the rework (all default safely for old sessions):
 `cl_instructions`, `model_prefs` (`{resume, resume_retry, cl, cl_retry}`,

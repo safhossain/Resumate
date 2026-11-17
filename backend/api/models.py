@@ -24,6 +24,7 @@ class JinjaHazard(BaseModel):
 
 class UploadResponse(BaseModel):
     session_id: str
+    name: str  # unique, display-only session name
     rendered_html: str
     raw_text: str
     document_structure: list[DocumentElement]
@@ -177,7 +178,9 @@ class RetryRequest(BaseModel):
 
 class SessionSummary(BaseModel):
     session_id: str
-    name: Optional[str]
+    # Effective name: the saved one, or the file name without its extension
+    # for sessions saved before names existed (session_store.effective_name).
+    name: str
     file_format: str
     original_filename: str
     placeholder_count: int
@@ -265,7 +268,7 @@ DEFAULT_AUTO_GENERATE_COVER_LETTER = True
 
 class SessionDetail(BaseModel):
     session_id: str
-    name: Optional[str]
+    name: str  # effective name, as in SessionSummary
     file_format: str
     original_filename: str
     created_at: str
@@ -292,8 +295,8 @@ class SessionDetail(BaseModel):
     starred: bool = False
 
 
-class SessionSaveRequest(BaseModel):
-    name: Optional[str] = None
+class SessionRenameRequest(BaseModel):
+    name: str
 
 
 class SessionStarUpdateRequest(BaseModel):

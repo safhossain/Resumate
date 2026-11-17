@@ -28,6 +28,8 @@ export interface JinjaHazard {
 
 export interface UploadResponse {
   session_id: string
+  /** Unique, display-only session name. */
+  name: string
   rendered_html: string
   raw_text: string
   document_structure: DocumentElement[]
@@ -148,7 +150,9 @@ export interface TailorResponse {
 
 export interface SessionSummary {
   session_id: string
-  name: string | null
+  /** Saved name, or the file name without its extension for sessions saved
+   * before names existed. Unique for new and renamed sessions. */
+  name: string
   file_format: string
   original_filename: string
   placeholder_count: number
@@ -228,7 +232,7 @@ export interface VoiceGuideStatus {
 
 export interface SessionDetail {
   session_id: string
-  name: string | null
+  name: string
   file_format: string
   original_filename: string
   created_at: string
@@ -327,9 +331,12 @@ export async function waitForApi(timeoutMs = 120_000): Promise<boolean> {
   return false
 }
 
-export async function uploadFile(file: File): Promise<UploadResponse> {
+/** Upload a resume as a new session named *name* (the server auto-names it
+ * from the file when omitted). 409 when another session uses that name. */
+export async function uploadFile(file: File, name?: string): Promise<UploadResponse> {
   const fd = new FormData()
   fd.append('file', file)
+  if (name !== undefined) fd.append('name', name)
   const res = await fetch(`${BASE}/upload`, { method: 'POST', body: fd })
   if (!res.ok) throw new Error(`${res.status}: ${await res.text()}`)
   return res.json()
@@ -449,9 +456,10 @@ export function updateSessionStarred(sessionId: string, starred: boolean): Promi
   })
 }
 
-export function saveSession(sessionId: string, name?: string): Promise<{ ok: boolean }> {
-  return request(`/sessions/${sessionId}/save`, {
-    method: 'POST',
+/** Rename a session. 409 when another session uses the name. */
+export function renameSession(sessionId: string, name: string): Promise<{ ok: boolean; name: string }> {
+  return request(`/sessions/${sessionId}/name`, {
+    method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name }),
   })

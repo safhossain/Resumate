@@ -1,12 +1,37 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { useSessionStore } from '../stores/session'
 import { usePipelineStore } from '../stores/pipeline'
+import { showFlash } from '../utils/flash'
+import {
+  SESSION_NAME_MAX,
+  cleanSessionName,
+  defaultSessionName,
+  sessionNameProblem,
+} from '../utils/sessionNames'
+import NameSessionDialog from './NameSessionDialog.vue'
 
 const session = useSessionStore()
 const pipeline = usePipelineStore()
 const dragOver = ref(false)
 const expanded = ref(true)
+
+/* ── naming a new upload ─────────────────────────────────────────── */
+/** A dropped file waiting for a free session name (dialog open). */
+const pendingUpload = ref<{ file: File; suggested: string } | null>(null)
+const uploadNameError = ref<string | null>(null)
+
+function errorStatus(err: unknown): { status: number | null; message: string } {
+  const raw = err instanceof Error ? err.message : String(err)
+  const m = raw.match(/^(\d{3}): ([\s\S]*)$/)
+  if (!m) return { status: null, message: raw }
+  let message = m[2]
+  try {
+    const detail = JSON.parse(m[2])?.detail
+    if (typeof detail === 'string') message = detail
+  } catch { /* plain-text body */ }
+  return { status: Number(m[1]), message }
+}
 
 function toggleExpanded() {
   expanded.value = !expanded.value
@@ -28,9 +53,100 @@ function onFileInput(e: Event) {
 }
 
 async function handleFile(file: File) {
+  if (session.isUploading || pendingUpload.value) return
+  // Refresh the list so the duplicate check sees every saved session.
+  await session.loadSessions()
+  const suggested = defaultSessionName(file.name)
+  if (session.isSessionNameTaken(suggested)) {
+    uploadNameError.value = null
+    pendingUpload.value = { file, suggested }
+    return
+  }
+  await uploadAs(file, suggested)
+}
+
+/** Upload under *name*; a refused name (409) opens or updates the dialog. */
+async function uploadAs(file: File, name: string) {
   await pipeline.flushSessionText()
+  try {
+    await session.upload(file, name)
+  } catch (err: unknown) {
+    const { status, message } = errorStatus(err)
+    if (status === 409) {
+      // Another session took the name meanwhile: ask again.
+      await session.loadSessions()
+      pendingUpload.value = pendingUpload.value ?? { file, suggested: name }
+      uploadNameError.value = message
+    } else {
+      showFlash(`Upload failed: ${message}`, 'error')
+    }
+    return
+  }
+  pendingUpload.value = null
+  uploadNameError.value = null
   pipeline.reset()
-  await session.upload(file)
+}
+
+function cancelUpload() {
+  pendingUpload.value = null
+  uploadNameError.value = null
+}
+
+/* ── renaming saved sessions ─────────────────────────────────────── */
+const renamingId = ref<string | null>(null)
+const renameDraft = ref('')
+const renameError = ref<string | null>(null)
+const renameBusy = ref(false)
+// Set inside v-for, so Vue fills it as an array.
+const renameInput = ref<HTMLInputElement[]>([])
+
+const renameProblem = computed(() =>
+  renamingId.value
+    ? sessionNameProblem(renameDraft.value, (n) => session.isSessionNameTaken(n, renamingId.value))
+    : null,
+)
+
+async function startRename(id: string, current: string) {
+  renamingId.value = id
+  renameDraft.value = current
+  renameError.value = null
+  await nextTick()
+  renameInput.value[0]?.select()
+}
+
+function cancelRename() {
+  if (renameBusy.value) return
+  renamingId.value = null
+  renameError.value = null
+}
+
+async function commitRename() {
+  const id = renamingId.value
+  if (!id || renameBusy.value) return
+  const current = session.savedSessions.find((s) => s.session_id === id)?.name ?? ''
+  const name = cleanSessionName(renameDraft.value)
+  if (name === current) return cancelRename()
+  if (renameProblem.value) {
+    renameError.value = renameProblem.value
+    return
+  }
+  renameBusy.value = true
+  try {
+    await session.renameSession(id, name)
+    renamingId.value = null
+    renameError.value = null
+  } catch (err: unknown) {
+    const { status, message } = errorStatus(err)
+    if (status === 409) await session.loadSessions()
+    renameError.value = message
+  } finally {
+    renameBusy.value = false
+  }
+}
+
+/** Blur cancels, like placeholder rename (Enter is the only commit). */
+function onRenameBlur() {
+  if (!renameBusy.value) cancelRename()
 }
 
 async function openSession(id: string) {
@@ -93,7 +209,7 @@ async function openSession(id: string) {
     <div id="session-details" v-show="expanded">
       <!-- current session -->
       <div v-if="session.hasSession" class="mt-3 text-xs text-gray-500">
-        <span class="text-gray-300">{{ session.originalFilename }}</span>
+        <span class="text-gray-300" :title="`File: ${session.originalFilename}`">{{ session.sessionName || session.originalFilename }}</span>
         <span class="ml-1.5 px-1.5 py-0.5 bg-gray-800 rounded text-gray-400 uppercase text-[10px]">
           {{ session.fileFormat }}
         </span>
@@ -136,16 +252,59 @@ async function openSession(id: string) {
             :key="s.session_id"
             class="group flex items-center justify-between text-sm px-2 py-1 rounded hover:bg-gray-800/60 cursor-pointer transition-colors"
             :class="{ 'bg-gray-800': s.session_id === session.sessionId }"
-            @click="openSession(s.session_id)"
+            :title="renamingId === s.session_id ? undefined : `File: ${s.original_filename}\nUpdated: ${new Date(s.updated_at).toLocaleString()}`"
+            @click="renamingId !== s.session_id && openSession(s.session_id)"
           >
-            <span class="truncate">{{ s.name || s.original_filename }}</span>
-            <div class="flex items-center gap-1.5 flex-shrink-0 ml-2">
+            <!-- inline rename: Enter saves; Esc, click-away or blur cancels -->
+            <div v-if="renamingId === s.session_id" class="min-w-0 flex-1" @click.stop>
+              <input
+                ref="renameInput"
+                v-model="renameDraft"
+                type="text"
+                :maxlength="SESSION_NAME_MAX"
+                :aria-label="`Rename ${s.name}`"
+                :aria-invalid="!!(renameError || renameProblem)"
+                :disabled="renameBusy"
+                spellcheck="false"
+                class="w-full rounded border bg-gray-950 px-1.5 py-0.5 text-sm text-gray-100 outline-none focus-visible:ring-1 focus-visible:ring-blue-500"
+                :class="renameError || renameProblem ? 'border-red-700' : 'border-gray-700'"
+                @keydown.enter.prevent="commitRename"
+                @keydown.esc.prevent="cancelRename"
+                @blur="onRenameBlur"
+              />
+              <p v-if="renameError || renameProblem" class="mt-0.5 text-[10px] leading-tight text-red-400">
+                {{ renameError || renameProblem }}
+              </p>
+            </div>
+            <template v-else>
+              <span class="flex min-w-0 items-center gap-1.5">
+                <span class="truncate">{{ s.name }}</span>
+                <span
+                  v-if="session.duplicateNameIds.has(s.session_id)"
+                  class="flex-shrink-0 rounded bg-amber-500/15 px-1 text-[10px] text-amber-300"
+                  title="Another saved session has the same name. Rename one of them (pencil button) so they are easy to tell apart."
+                >duplicate name</span>
+              </span>
+            </template>
+            <div v-if="renamingId !== s.session_id" class="flex items-center gap-1.5 flex-shrink-0 ml-2">
               <span class="text-[10px] text-gray-600">
                 {{ s.placeholder_count }} ph
               </span>
               <button
                 type="button"
-                :aria-label="`Star ${s.name || s.original_filename}`"
+                :aria-label="`Rename ${s.name}`"
+                title="Rename session"
+                class="flex size-5 items-center justify-center rounded text-gray-500 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-gray-200 transition-all cursor-pointer focus-visible:ring-2 focus-visible:ring-blue-500"
+                @click.stop="startRename(s.session_id, s.name)"
+              >
+                <svg aria-hidden="true" class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 20h9" />
+                  <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                :aria-label="`Star ${s.name}`"
                 :aria-pressed="s.starred"
                 :aria-disabled="session.pendingSessionStars.has(s.session_id)"
                 :title="s.starred ? 'Unstar session' : 'Star session'"
@@ -169,5 +328,15 @@ async function openSession(id: string) {
         </ul>
       </div>
     </div>
+
+    <NameSessionDialog
+      :open="!!pendingUpload"
+      :filename="pendingUpload?.file.name ?? ''"
+      :suggested-name="pendingUpload?.suggested ?? ''"
+      :server-error="uploadNameError"
+      :busy="session.isUploading"
+      @confirm="(name) => pendingUpload && uploadAs(pendingUpload.file, name)"
+      @cancel="cancelUpload"
+    />
   </div>
 </template>

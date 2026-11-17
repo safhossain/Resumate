@@ -11,7 +11,7 @@ from ..models import (
     DocumentElement,
     JinjaHazard,
     SessionDetail,
-    SessionSaveRequest,
+    SessionRenameRequest,
     SessionStarUpdateRequest,
     SessionSummary,
 )
@@ -40,7 +40,7 @@ def get_session(session_id: str):
 
     return SessionDetail(
         session_id=data["session_id"],
-        name=data.get("name"),
+        name=session_store.effective_name(data),
         file_format=data["file_format"],
         original_filename=data["original_filename"],
         created_at=data["created_at"],
@@ -73,18 +73,19 @@ def get_session(session_id: str):
     )
 
 
-@router.post("/sessions/{session_id}/save")
-def save_session(session_id: str, body: SessionSaveRequest):
+@router.patch("/sessions/{session_id}/name")
+def rename_session(session_id: str, body: SessionRenameRequest):
+    """Rename a session. 409 when another session already uses the name
+    (compared without case or extra spaces), 400 when empty or too long."""
     try:
-        session_store.get_session(session_id)
+        name = session_store.set_name(session_id, body.name)
     except FileNotFoundError:
         raise HTTPException(404, "Session not found")
-
-    updates: dict = {}
-    if body.name is not None:
-        updates["name"] = body.name
-    session_store.update_session(session_id, updates)
-    return {"ok": True}
+    except session_store.SessionNameTaken as exc:
+        raise HTTPException(409, f"{exc}. Choose a different name.") from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, "name": name}
 
 
 @router.patch("/sessions/{session_id}/starred")
