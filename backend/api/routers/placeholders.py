@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from backend.parsers_and_generators.brace_utils import brace_balance
-from ..models import PlaceholderCreate, PlaceholderResize, PlaceholderResponse
+from ..models import PlaceholderCreate, PlaceholderReattach, PlaceholderResize, PlaceholderResponse
 from .. import session_store
 from ..reserved_placeholders import resolve_reserved_type
 
@@ -118,6 +118,29 @@ def _doc_view(session: dict, doc: str) -> dict:
     raise HTTPException(400, f"Invalid doc: {doc!r}")
 
 
+def _detached_keys(view: dict) -> set[str]:
+    return {d.get("key") for d in view.get("detached_placeholders") or []}
+
+
+def _check_span(view: dict, start: int, end: int, text: str, *, ignore_key: str | None = None) -> str:
+    """Validate a new span against the document; returns the text at it."""
+    raw_text = view.get("raw_text", "")
+    if start < 0 or end > len(raw_text):
+        raise HTTPException(400, "Offsets out of range")
+    if start >= end:
+        raise HTTPException(400, "Empty selection")
+    actual = raw_text[start:end]
+    if actual != text:
+        raise HTTPException(
+            400,
+            f"Selected text mismatch: expected {text!r}, found {actual!r} at offsets [{start}:{end}]",
+        )
+    for other_key, other in view["placeholders"].items():
+        if other_key != ignore_key and _ranges_overlap(start, end, other["start_offset"], other["end_offset"]):
+            raise HTTPException(409, f"Selection overlaps with existing placeholder '{other['key']}'")
+    return actual
+
+
 def _tex_brace_warning(view: dict, text: str) -> str | None:
     """Non-blocking advisory when a .tex selection has unbalanced braces."""
     if view.get("file_format") != "tex":
@@ -195,7 +218,8 @@ def add_placeholder(body: PlaceholderCreate):
                 f"Selection overlaps with existing placeholder '{existing_ph['key']}'",
             )
 
-    existing_keys = set(view["placeholders"].keys())
+    # Detached placeholders (after a file replace) keep their keys reserved.
+    existing_keys = set(view["placeholders"].keys()) | _detached_keys(view)
     if body.key:
         key = sanitize_key(body.key)
         if not key:
@@ -305,6 +329,8 @@ def rename_placeholder(session_id: str, key: str, new_key: str, doc: str = "resu
     if not clean:
         raise HTTPException(400, "New key is empty after sanitization")
     try:
+        if clean in _detached_keys(_doc_view(session_store.get_session(session_id), doc)):
+            raise ValueError(f"Key '{clean}' belongs to a detached placeholder")
         ph = session_store.rename_placeholder(session_id, key, clean, doc=doc)
     except FileNotFoundError:
         raise HTTPException(404, "Session not found")
@@ -354,6 +380,39 @@ def update_placeholder_value(
     except KeyError:
         raise HTTPException(404, f"Placeholder '{key}' not found")
     return _ph_response(ph)
+
+
+@router.post("/placeholder/{session_id}/{key}/reattach", response_model=PlaceholderResponse)
+def reattach_placeholder(session_id: str, key: str, body: PlaceholderReattach, doc: str = "resume"):
+    """Attach a detached placeholder (left over from a file replace) to new
+    text. Same checks as creating one; key, type and value are kept."""
+    try:
+        session = session_store.get_session(session_id)
+    except FileNotFoundError:
+        raise HTTPException(404, "Session not found")
+    view = _doc_view(session, doc)
+    if key not in _detached_keys(view):
+        raise HTTPException(404, f"No detached placeholder '{key}'")
+    text = _check_span(view, body.start_offset, body.end_offset, body.selected_text)
+    ph = session_store.reattach_placeholder(
+        session_id, key, body.start_offset, body.end_offset, text, doc=doc,
+    )
+    return _ph_response(ph, warning=_tex_brace_warning(view, text))
+
+
+@router.delete("/placeholder/{session_id}/{key}/detached")
+def discard_detached_placeholder(session_id: str, key: str, doc: str = "resume"):
+    """Drop a detached placeholder for good (its text is gone from the file)."""
+    try:
+        session = session_store.get_session(session_id)
+    except FileNotFoundError:
+        raise HTTPException(404, "Session not found")
+    _doc_view(session, doc)
+    try:
+        session_store.discard_detached(session_id, key, doc=doc)
+    except KeyError:
+        raise HTTPException(404, f"No detached placeholder '{key}'")
+    return {"ok": True}
 
 
 @router.delete("/placeholder/{session_id}/{key}")

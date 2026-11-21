@@ -7,7 +7,6 @@ from backend.llm_integration.AI_API.api_scripts.api_gateway import MODELS, canon
 
 from ..models import (
     DEFAULT_AUTO_GENERATE_COVER_LETTER,
-    CoverLetterInfo,
     DocumentElement,
     JinjaHazard,
     SessionDetail,
@@ -16,6 +15,7 @@ from ..models import (
     SessionSummary,
 )
 from .. import runs, session_store
+from .cover_letter import cover_letter_info
 
 router = APIRouter()
 
@@ -67,9 +67,10 @@ def get_session(session_id: str):
         jinja_hazards=[JinjaHazard(**h) for h in data.get("jinja_hazards", [])],
         hidden_hazard_count=data.get("hidden_hazard_count", 0),
         hidden_text_parts=data.get("hidden_text_parts", []),
-        cover_letter=(
-            CoverLetterInfo(**data["cover_letter"]) if data.get("cover_letter") else None
-        ),
+        cover_letter=cover_letter_info(session_id),
+        revision=data.get("revision") or 1,
+        detached_placeholders=data.get("detached_placeholders") or [],
+        last_replace=data.get("last_replace"),
     )
 
 

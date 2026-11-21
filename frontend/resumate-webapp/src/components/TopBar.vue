@@ -56,6 +56,7 @@ const canTailor = computed(
   () =>
     session.hasSession &&
     !session.hasJinjaHazards &&
+    !session.resumeDetachedSensitive.length &&
     !pipeline.isRunning &&
     session.placeholderList.length > 0 &&
     pipeline.jobPosting.trim().length > 0,
@@ -73,6 +74,14 @@ const disabledReason = computed(() => {
       'Tailoring is disabled: this document contains template markers ' +
       '({{ }}, {% %}, {# #} or .tex equivalents) that conflict with the ' +
       'internal template engine. Remove them and re-upload.'
+    )
+  }
+  if (session.resumeDetachedSensitive.length) {
+    return (
+      'Tailoring is blocked: sensitive placeholder(s) ' +
+      session.resumeDetachedSensitive.join(', ') +
+      ' lost their place when the file was replaced. Re-attach or discard them ' +
+      '(top of the placeholder list) so no personal detail is sent unmarked.'
     )
   }
   const missing: string[] = []

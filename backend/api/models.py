@@ -54,6 +54,29 @@ class PlaceholderResize(BaseModel):
     end_offset: int
 
 
+class PlaceholderReattach(BaseModel):
+    """New span for a detached placeholder (after a file replace)."""
+    selected_text: str
+    start_offset: int
+    end_offset: int
+
+
+class ReplaceFileResponse(BaseModel):
+    """Summary of a file replace: how each placeholder was carried over."""
+    doc: str
+    revision: int
+    original_filename: str
+    replaced_at: str
+    # {exact, edited, relocated, detached}: placeholder counts per outcome
+    counts: dict[str, int]
+    # [{key, type, status, old_text, new_text, similarity}]
+    items: list[dict]
+    # Older resume outputs given a frozen copy of the previous template, and
+    # how many could not be (they then retry against the new file).
+    frozen_outputs: int = 0
+    freeze_failed: int = 0
+
+
 class PlaceholderResponse(BaseModel):
     key: str
     type: str
@@ -213,11 +236,51 @@ class CoverLetterInfo(BaseModel):
     # True when a resume manual retry happened after the latest CL output —
     # the letter no longer reflects the current resume.
     stale: bool = False
+    # Saved cover letters (library): the linked document, its name, and how
+    # many OTHER sessions use it (edits there change this letter too). None /
+    # 0 for letters embedded in the session (before the library) and
+    # freeform-only slots.
+    document_id: Optional[str] = None
+    document_name: Optional[str] = None
+    shared_session_count: int = 0
+    # Replace file, keep placeholders (routers/replace_file.py): version
+    # number, placeholders waiting to be re-attached, and the last replace's
+    # summary (None once dismissed or undone).
+    revision: int = 1
+    detached_placeholders: list = []
+    last_replace: Optional[dict] = None
 
 
 class CoverLetterUploadResponse(BaseModel):
     session_id: str
     cover_letter: CoverLetterInfo
+
+
+class LinkedSession(BaseModel):
+    session_id: str
+    name: str
+
+
+class SavedDocumentSummary(BaseModel):
+    """A saved cover letter in the library (GET /documents)."""
+    document_id: str
+    kind: str
+    name: str
+    file_format: str
+    original_filename: Optional[str] = None
+    placeholder_count: int
+    created_at: str
+    updated_at: str
+    # Sessions currently using it.
+    sessions: list[LinkedSession] = []
+
+
+class LinkCoverLetterRequest(BaseModel):
+    document_id: str
+
+
+class DocumentRenameRequest(BaseModel):
+    name: str
 
 
 class CoverLetterGenerateRequest(BaseModel):
@@ -293,6 +356,12 @@ class SessionDetail(BaseModel):
     hidden_text_parts: list[str] = []
     cover_letter: Optional[CoverLetterInfo] = None
     starred: bool = False
+    # Replace file, keep placeholders (routers/replace_file.py): version
+    # number, placeholders waiting to be re-attached, and the last replace's
+    # summary (None once dismissed or undone).
+    revision: int = 1
+    detached_placeholders: list = []
+    last_replace: Optional[dict] = None
 
 
 class SessionRenameRequest(BaseModel):

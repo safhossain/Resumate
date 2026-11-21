@@ -187,8 +187,16 @@ const canGenerateCl = computed(() => {
   if (!pipeline.latestOutput || pipeline.latestOutput.render_error) return false
   if (pipeline.isTailoring || pipeline.isRetrying || pipeline.isGeneratingCl) return false
   if (session.clHasJinjaHazards) return false
+  if (detachedSensitive.value.length) return false
   return true
 })
+
+/** Sensitive placeholders a file replace left detached (resume or letter):
+ * their values scrub the ACC, so the letter waits until they are resolved. */
+const detachedSensitive = computed(() => [
+  ...session.resumeDetachedSensitive,
+  ...session.clDetachedSensitive,
+])
 
 const clButtonLabel = computed(() => {
   if (pipeline.isGeneratingCl) {
@@ -496,6 +504,8 @@ function onRetryButton() {
             ? 'Cancel cover-letter generation (credits already spent are not refunded)'
             : session.clHasJinjaHazards
             ? 'The uploaded cover letter contains template markers — remove them and re-upload'
+            : detachedSensitive.length
+            ? `Blocked: sensitive placeholder(s) ${detachedSensitive.join(', ')} lost their place in a replaced file. Re-attach or discard them first.`
             : clStale
               ? 'The resume changed since the last cover letter — generate a fresh one'
               : 'Generate a cover letter based on this tailored resume'"
@@ -692,6 +702,8 @@ function onRetryButton() {
             ? 'Cancel cover-letter generation (credits already spent are not refunded)'
             : session.clHasJinjaHazards
             ? 'The uploaded cover letter contains template markers — remove them and re-upload'
+            : detachedSensitive.length
+            ? `Blocked: sensitive placeholder(s) ${detachedSensitive.join(', ')} lost their place in a replaced file. Re-attach or discard them first.`
             : 'Generate a cover letter based on this tailored resume'"
           class="px-3 py-1 rounded text-xs font-medium transition-colors disabled:opacity-50 flex items-center gap-1.5"
           :class="pipeline.isGeneratingCl

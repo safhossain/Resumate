@@ -2,7 +2,11 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import type {
   CoverLetterInfo,
+  DetachedPlaceholder,
   DocKind,
+  ReplaceReport,
+  SavedCoverLetter,
+  SessionDetail,
   DocumentElement,
   JinjaHazard,
   PlaceholderResponse,
@@ -25,6 +29,15 @@ import {
   deleteAllSessions as apiDeleteAllSessions,
   uploadCoverLetter as apiUploadCl,
   removeCoverLetter as apiRemoveCl,
+  replaceDocumentFile as apiReplaceFile,
+  undoReplaceFile as apiUndoReplace,
+  dismissReplaceReport as apiDismissReplaceReport,
+  reattachPlaceholder as apiReattachPh,
+  discardDetachedPlaceholder as apiDiscardDetached,
+  listSavedCoverLetters as apiListSavedCoverLetters,
+  linkCoverLetter as apiLinkCoverLetter,
+  renameSavedDocument as apiRenameSavedDocument,
+  deleteSavedDocument as apiDeleteSavedDocument,
   waitForApi,
 } from '../api/client'
 import { showFlash } from '../utils/flash'
@@ -83,6 +96,10 @@ export const useSessionStore = defineStore('session', () => {
   const hiddenHazardCount = ref(0)
   /** docx header/footer/text-box regions holding text (kept local, never sent). */
   const hiddenTextParts = ref<string[]>([])
+  /** File version (bumped by each replace) and what the last replace left. */
+  const revision = ref(1)
+  const detachedPlaceholders = ref<DetachedPlaceholder[]>([])
+  const lastReplace = ref<ReplaceReport | null>(null)
   const isUploading = ref(false)
   const savedSessions = ref<SessionSummary[]>([])
   const pendingSessionStars = ref(new Set<string>())
@@ -94,6 +111,8 @@ export const useSessionStore = defineStore('session', () => {
   /* ── cover-letter sub-document ─────────────────────────────────── */
   const coverLetter = ref<CoverLetterInfo | null>(null)
   const isUploadingCl = ref(false)
+  /** The cover-letter library: saved letters any session can use. */
+  const savedCoverLetters = ref<SavedCoverLetter[]>([])
   /** Which document the viewer / placeholder list operate on. */
   const activeDoc = ref<DocKind>('resume')
 
@@ -184,6 +203,29 @@ export const useSessionStore = defineStore('session', () => {
   const activeHiddenTextParts = computed<string[]>(() =>
     viewingCoverLetter.value ? coverLetter.value?.hidden_text_parts ?? [] : hiddenTextParts.value,
   )
+  const activeRevision = computed(() =>
+    viewingCoverLetter.value ? coverLetter.value?.revision ?? 1 : revision.value,
+  )
+  const activeDetached = computed<DetachedPlaceholder[]>(() =>
+    viewingCoverLetter.value ? coverLetter.value?.detached_placeholders ?? [] : detachedPlaceholders.value,
+  )
+  const activeLastReplace = computed<ReplaceReport | null>(() =>
+    viewingCoverLetter.value ? coverLetter.value?.last_replace ?? null : lastReplace.value,
+  )
+  /** Keys the last replace changed or moved: marked for a quick review. */
+  const activeReviewKeys = computed(() => new Set(
+    (activeLastReplace.value?.items ?? [])
+      .filter((i) => i.status === 'edited' || i.status === 'relocated')
+      .map((i) => i.key),
+  ))
+  /** Sensitive placeholders left detached by a replace: runs are blocked
+   * until they are re-attached or discarded (the server enforces it too). */
+  const resumeDetachedSensitive = computed(() =>
+    detachedPlaceholders.value.filter((d) => d.type === 'sensitive').map((d) => d.key),
+  )
+  const clDetachedSensitive = computed(() =>
+    (coverLetter.value?.detached_placeholders ?? []).filter((d) => d.type === 'sensitive').map((d) => d.key),
+  )
   const activeHasJinjaHazards = computed(
     () => activeJinjaHazards.value.length > 0 || activeHiddenHazardCount.value > 0,
   )
@@ -216,8 +258,85 @@ export const useSessionStore = defineStore('session', () => {
     jinjaHazards.value = []
     hiddenHazardCount.value = 0
     hiddenTextParts.value = []
+    revision.value = 1
+    detachedPlaceholders.value = []
+    lastReplace.value = null
     coverLetter.value = null
     activeDoc.value = 'resume'
+  }
+
+  /** Resume document fields from a session detail (load / after a replace). */
+  function _applyResumeDoc(data: SessionDetail) {
+    fileFormat.value = data.file_format
+    originalFilename.value = data.original_filename
+    renderedHtml.value = data.rendered_html
+    rawText.value = data.raw_text
+    documentStructure.value = data.document_structure
+    placeholders.value = data.placeholders as Record<string, PlaceholderResponse>
+    texPdfUrl.value = data.tex_pdf_url
+    jinjaHazards.value = data.jinja_hazards ?? []
+    hiddenHazardCount.value = data.hidden_hazard_count ?? 0
+    hiddenTextParts.value = data.hidden_text_parts ?? []
+    revision.value = data.revision ?? 1
+    detachedPlaceholders.value = data.detached_placeholders ?? []
+    lastReplace.value = data.last_replace ?? null
+  }
+
+  /** Re-read *doc* from the server after a replace / undo / re-attach. */
+  async function _refreshDoc(sid: string, doc: DocKind) {
+    const data = await apiGetSession(sid)
+    if (sessionId.value !== sid) return
+    if (doc === 'resume') _applyResumeDoc(data)
+    else {
+      coverLetter.value = data.cover_letter ?? null
+      void loadSavedCoverLetters()
+    }
+  }
+
+  /* ── replace file, keep placeholders ───────────────────────────── */
+
+  /** Replace *doc*'s file with an edited copy. Pending sensitive-value edits
+   * are saved first so they carry over. Returns the carry-over report. */
+  async function replaceFile(doc: DocKind, file: File): Promise<ReplaceReport | undefined> {
+    const sid = sessionId.value
+    if (!sid) return
+    const report = await withSavedPlaceholderValues(sid, () => apiReplaceFile(sid, doc, file))
+    await _refreshDoc(sid, doc)
+    return report
+  }
+
+  async function undoReplace(doc: DocKind) {
+    const sid = sessionId.value
+    if (!sid) return
+    await withSavedPlaceholderValues(sid, () => apiUndoReplace(sid, doc))
+    await _refreshDoc(sid, doc)
+  }
+
+  async function dismissReplaceReport(doc: DocKind) {
+    const sid = sessionId.value
+    if (!sid) return
+    await apiDismissReplaceReport(sid, doc)
+    if (sessionId.value !== sid) return
+    if (doc === 'resume') lastReplace.value = null
+    else if (coverLetter.value) coverLetter.value = { ...coverLetter.value, last_replace: null }
+  }
+
+  /** Attach a detached placeholder of the active document to new text. */
+  async function reattachPlaceholder(key: string, text: string, start: number, end: number) {
+    const sid = sessionId.value
+    if (!sid) return
+    const doc = activeDoc.value
+    const ph = await apiReattachPh(sid, key, doc, { selected_text: text, start_offset: start, end_offset: end })
+    await _refreshDoc(sid, doc)
+    return ph
+  }
+
+  async function discardDetached(key: string) {
+    const sid = sessionId.value
+    if (!sid) return
+    const doc = activeDoc.value
+    await apiDiscardDetached(sid, key, doc)
+    await _refreshDoc(sid, doc)
   }
 
   /** Upload *file* as a new session called *name* (409 if the name is taken). */
@@ -236,6 +355,9 @@ export const useSessionStore = defineStore('session', () => {
       jinjaHazards.value = res.jinja_hazards ?? []
       hiddenHazardCount.value = res.hidden_hazard_count ?? 0
       hiddenTextParts.value = res.hidden_text_parts ?? []
+      revision.value = 1
+      detachedPlaceholders.value = []
+      lastReplace.value = null
       placeholders.value = {}
       coverLetter.value = null
       activeDoc.value = 'resume'
@@ -254,6 +376,7 @@ export const useSessionStore = defineStore('session', () => {
       activeDoc.value = 'cover_letter'
     } finally {
       isUploadingCl.value = false
+      void loadSavedCoverLetters()
     }
   }
 
@@ -262,6 +385,46 @@ export const useSessionStore = defineStore('session', () => {
     await apiRemoveCl(sessionId.value)
     coverLetter.value = null
     activeDoc.value = 'resume'
+    void loadSavedCoverLetters()
+  }
+
+  /* ── saved cover letters (library) ─────────────────────────────── */
+
+  async function loadSavedCoverLetters() {
+    try {
+      savedCoverLetters.value = await apiListSavedCoverLetters()
+    } catch (err) {
+      console.error('Could not load saved cover letters', err)
+    }
+  }
+
+  /** Use a saved cover letter in the open session. */
+  async function linkCoverLetter(documentId: string) {
+    const sid = sessionId.value
+    if (!sid) return
+    const res = await apiLinkCoverLetter(sid, documentId)
+    if (sessionId.value === sid) {
+      coverLetter.value = res.cover_letter
+      activeDoc.value = 'cover_letter'
+    }
+    await loadSavedCoverLetters()
+  }
+
+  /** Rename a saved cover letter (throws on 409). */
+  async function renameSavedCoverLetter(documentId: string, name: string) {
+    const res = await apiRenameSavedDocument(documentId, name)
+    savedCoverLetters.value = savedCoverLetters.value.map((d) =>
+      d.document_id === documentId ? { ...d, name: res.name } : d,
+    )
+    if (coverLetter.value?.document_id === documentId) {
+      coverLetter.value = { ...coverLetter.value, document_name: res.name }
+    }
+  }
+
+  /** Delete a saved cover letter (throws on 409 while in use). */
+  async function deleteSavedCoverLetter(documentId: string) {
+    await apiDeleteSavedDocument(documentId)
+    savedCoverLetters.value = savedCoverLetters.value.filter((d) => d.document_id !== documentId)
   }
 
   /* All placeholder actions operate on the ACTIVE document — the viewer and
@@ -538,7 +701,9 @@ export const useSessionStore = defineStore('session', () => {
       // lazy import avoids the session ⇄ pipeline circular dependency
       const { usePipelineStore } = await import('./pipeline')
       const pipeline = usePipelineStore()
-      await Promise.all([pipeline.loadModels(), loadSessions(), pipeline.loadVoiceGuide()])
+      await Promise.all([
+        pipeline.loadModels(), loadSessions(), pipeline.loadVoiceGuide(), loadSavedCoverLetters(),
+      ])
     } finally {
       isLoadingSessions.value = false
     }
@@ -548,16 +713,7 @@ export const useSessionStore = defineStore('session', () => {
     const data = await apiGetSession(id)
     sessionId.value = data.session_id
     sessionName.value = data.name
-    fileFormat.value = data.file_format
-    originalFilename.value = data.original_filename
-    renderedHtml.value = data.rendered_html
-    rawText.value = data.raw_text
-    documentStructure.value = data.document_structure
-    placeholders.value = data.placeholders as Record<string, PlaceholderResponse>
-    texPdfUrl.value = data.tex_pdf_url
-    jinjaHazards.value = data.jinja_hazards ?? []
-    hiddenHazardCount.value = data.hidden_hazard_count ?? 0
-    hiddenTextParts.value = data.hidden_text_parts ?? []
+    _applyResumeDoc(data)
     coverLetter.value = data.cover_letter ?? null
     activeDoc.value = 'resume'
 
@@ -622,6 +778,11 @@ export const useSessionStore = defineStore('session', () => {
     hasJinjaHazards,
     coverLetter,
     isUploadingCl,
+    savedCoverLetters,
+    loadSavedCoverLetters,
+    linkCoverLetter,
+    renameSavedCoverLetter,
+    deleteSavedCoverLetter,
     activeDoc,
     hasCoverLetterUpload,
     viewingCoverLetter,
@@ -635,6 +796,20 @@ export const useSessionStore = defineStore('session', () => {
     activeHiddenTextParts,
     activeHasJinjaHazards,
     activeFileFormat,
+    activeRevision,
+    activeDetached,
+    activeLastReplace,
+    activeReviewKeys,
+    resumeDetachedSensitive,
+    clDetachedSensitive,
+    revision,
+    detachedPlaceholders,
+    lastReplace,
+    replaceFile,
+    undoReplace,
+    dismissReplaceReport,
+    reattachPlaceholder,
+    discardDetached,
     clHasJinjaHazards,
     uploadCoverLetter,
     removeCoverLetter,

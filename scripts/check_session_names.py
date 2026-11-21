@@ -28,9 +28,11 @@ class SessionNameChecks(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="resumate-name-check-")
         self.addCleanup(self.temp.cleanup)
-        self.real_dir = session_store.SESSIONS_DIR
+        self.real_dir, real_docs = session_store.SESSIONS_DIR, session_store.DOCUMENTS_DIR
         session_store.SESSIONS_DIR = Path(self.temp.name)
+        session_store.DOCUMENTS_DIR = Path(self.temp.name + "-documents")
         self.addCleanup(setattr, session_store, "SESSIONS_DIR", self.real_dir)
+        self.addCleanup(setattr, session_store, "DOCUMENTS_DIR", real_docs)
         app = FastAPI()
         app.include_router(upload_router.router, prefix="/api")
         app.include_router(sessions_router.router, prefix="/api")

@@ -44,6 +44,53 @@ export interface UploadResponse {
 
 export type DocKind = 'resume' | 'cover_letter'
 
+/* ── replace file, keep placeholders ─────────────────────────────── */
+
+/** A placeholder that lost its place when the file was replaced. It keeps
+ * its key, type and value until re-attached to new text or discarded. */
+export interface DetachedPlaceholder {
+  key: string
+  type: string
+  selected_text: string
+  start_offset: number
+  end_offset: number
+  value: string | null
+  /** Index in the list before the replace. */
+  position: number
+  /** The placeholder it followed; re-attaching puts it back after that one. */
+  after: string | null
+}
+
+export type ReplaceStatus = 'exact' | 'edited' | 'relocated' | 'detached'
+
+export interface ReplaceItem {
+  key: string
+  type: string
+  status: ReplaceStatus
+  old_text: string
+  new_text: string | null
+  similarity: number
+}
+
+/** How each placeholder was carried over by the last file replace. */
+export interface ReplaceReport {
+  doc: DocKind
+  revision: number
+  original_filename: string
+  replaced_at: string
+  counts: Record<ReplaceStatus, number>
+  items: ReplaceItem[]
+  frozen_outputs: number
+  freeze_failed: number
+}
+
+/** Fields shared by the resume (session root) and the cover letter. */
+export interface RevisionFields {
+  revision?: number
+  detached_placeholders?: DetachedPlaceholder[]
+  last_replace?: ReplaceReport | null
+}
+
 export interface PlaceholderCreate {
   session_id: string
   selected_text: string
@@ -163,7 +210,27 @@ export interface SessionSummary {
 
 /** The cover-letter sub-document attached to a resume session.
  * `uploaded=false` means the slot only holds freeform-generated outputs. */
-export interface CoverLetterInfo {
+/** A saved cover letter in the library (GET /documents). */
+export interface SavedCoverLetter {
+  document_id: string
+  kind: 'cover_letter'
+  name: string
+  file_format: string
+  original_filename: string | null
+  placeholder_count: number
+  created_at: string
+  updated_at: string
+  /** Sessions currently using it. */
+  sessions: { session_id: string; name: string }[]
+}
+
+export interface CoverLetterInfo extends RevisionFields {
+  /** The saved (library) letter this session uses; null for letters embedded
+   * in older sessions and for freeform-only slots. */
+  document_id?: string | null
+  document_name?: string | null
+  /** How many OTHER sessions use the same saved letter. */
+  shared_session_count?: number
   uploaded: boolean
   file_format: string
   original_filename: string | null
@@ -230,7 +297,7 @@ export interface VoiceGuideStatus {
   path: string
 }
 
-export interface SessionDetail {
+export interface SessionDetail extends RevisionFields {
   session_id: string
   name: string
   file_format: string
@@ -454,6 +521,82 @@ export function updateSessionStarred(sessionId: string, starred: boolean): Promi
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ starred }),
   })
+}
+
+/** Replace *doc*'s file with an edited copy (same format), keeping its
+ * placeholders where they can be carried over. */
+export async function replaceDocumentFile(
+  sessionId: string,
+  doc: DocKind,
+  file: File,
+): Promise<ReplaceReport> {
+  const fd = new FormData()
+  fd.append('file', file)
+  const res = await fetch(`${BASE}/sessions/${sessionId}/replace-file?doc=${doc}`, {
+    method: 'POST',
+    body: fd,
+  })
+  if (!res.ok) throw new Error(`${res.status}: ${await res.text()}`)
+  return res.json()
+}
+
+/** Restore the version before the last replace. */
+export function undoReplaceFile(sessionId: string, doc: DocKind): Promise<{ ok: boolean; revision: number }> {
+  return request(`/sessions/${sessionId}/replace-file/undo?doc=${doc}`, { method: 'POST' })
+}
+
+/** Hide the last replace's summary. */
+export function dismissReplaceReport(sessionId: string, doc: DocKind): Promise<{ ok: boolean }> {
+  return request(`/sessions/${sessionId}/replace-file/report?doc=${doc}`, { method: 'DELETE' })
+}
+
+/** Attach a detached placeholder to new text. */
+export function reattachPlaceholder(
+  sessionId: string,
+  key: string,
+  doc: DocKind,
+  span: { selected_text: string; start_offset: number; end_offset: number },
+): Promise<PlaceholderResponse> {
+  return request(`/placeholder/${sessionId}/${encodeURIComponent(key)}/reattach?doc=${doc}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(span),
+  })
+}
+
+/** Drop a detached placeholder for good. */
+export function discardDetachedPlaceholder(sessionId: string, key: string, doc: DocKind): Promise<{ ok: boolean }> {
+  return request(`/placeholder/${sessionId}/${encodeURIComponent(key)}/detached?doc=${doc}`, {
+    method: 'DELETE',
+  })
+}
+
+/** Saved cover letters, most recently updated first. */
+export function listSavedCoverLetters(): Promise<SavedCoverLetter[]> {
+  return request('/documents?kind=cover_letter')
+}
+
+/** Use a saved cover letter in this session. */
+export function linkCoverLetter(sessionId: string, documentId: string): Promise<CoverLetterUploadResponse> {
+  return request(`/sessions/${sessionId}/cover-letter/link`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ document_id: documentId }),
+  })
+}
+
+/** Rename a saved cover letter. 409 when another one uses the name. */
+export function renameSavedDocument(documentId: string, name: string): Promise<{ ok: boolean; name: string }> {
+  return request(`/documents/${documentId}/name`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  })
+}
+
+/** Delete a saved cover letter. 409 while a session uses it. */
+export function deleteSavedDocument(documentId: string): Promise<{ ok: boolean }> {
+  return request(`/documents/${documentId}`, { method: 'DELETE' })
 }
 
 /** Rename a session. 409 when another session uses the name. */

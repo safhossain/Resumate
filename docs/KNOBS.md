@@ -48,9 +48,9 @@ right area, and run `--check`. If you remove or rename one, do both sides.
 | Layout analysis (MBP) | mbp.tiers, mbp.bullet_overhead, mbp.y_tolerance, mbp.line_gap_factor, mbp.match_threshold, mbp.skip_keys |
 | Rendering toolchain | render.libreoffice_timeout, render.pdflatex |
 | Templates and formats | template.cli, delimiters, sentinel.remove, sentinel.tex_macro, escape.latex, escape.xml, formats.upload |
-| Privacy and placeholders | reserved.keys, reserved.date_format, placeholder.key_rules, placeholder.autoname, cover_letter.marker, sensitive_scan.min_len |
+| Privacy and placeholders | reserved.keys, reserved.date_format, placeholder.key_rules, placeholder.autoname, rebase.min_similarity, cover_letter.marker, sensitive_scan.min_len |
 | Webapp UI | ui.quick_label.default, ui.auto_cover_letter.default, ui.session_reset.remember, ui.how_to_use.open, ui.output_panel.size, ui.autosave.debounce, ui.toast.durations, ui.api_health, ui.highlight.colors, branding |
-| Dev, storage, CLI | dev.ports, storage.sessions_dir, session.name_max, cli.paths, cli.default_posting, cli.default_format, test.matrix |
+| Dev, storage, CLI | dev.ports, storage.sessions_dir, storage.documents_dir, session.name_max, cli.paths, cli.default_posting, cli.default_format, test.matrix |
 
 ## LLM and models
 
@@ -478,6 +478,15 @@ Auto-suggested key names when you mark text: email, phone, URL and
 `Label: ...` regexes first, text over 300 chars becomes `summary`, then YAKE
 keyword extraction, then the first 3 words. Keys are capped at 30 chars.
 
+### rebase.min_similarity
+When a file is replaced, how similar (difflib ratio, 0-1) a placeholder's
+new text must stay to its old text to be kept as "edited" (0.5). Below it the
+placeholder is detached for re-marking instead of silently covering text that
+now says something else. Lower keeps more placeholders automatically but risks
+attaching one to rewritten content.
+- **Verify:** `python scripts/check_placeholder_rebase.py` (and its
+  `--sessions OLD NEW` probe on local sessions).
+
 ### cover_letter.marker
 Format of the neutral markers (`[NAME]`) that replace sensitive values in the
 resume text sent to the cover-letter LLM, and that freeform letters use for
@@ -563,6 +572,11 @@ Where webapp sessions live: one folder per session with `session.json`,
 original/template files and `runs/<run_id>/` (each run's template snapshot and
 outputs; `outputs/` and `outputs_cl/` hold outputs from before runs existed).
 Also served read-only at `/api/static/sessions`. Gitignored.
+
+### storage.documents_dir
+Where saved cover letters (the library) live: one folder per document with
+`document.json`, `cl_original.*`, a preview `cl_template.*` and `revisions/`.
+Sessions link to them. Gitignored. Check scripts point it at a temp folder.
 
 ### session.name_max
 Longest session name accepted (120 characters), on upload and rename. Names

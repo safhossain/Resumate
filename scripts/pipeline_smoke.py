@@ -202,6 +202,7 @@ def main():
     workdir = Path(tempfile.mkdtemp(prefix="resumate-pipeline-check-")).resolve()
     print(f"Isolated synthetic artifacts: {workdir}", flush=True)
     session_store.SESSIONS_DIR = workdir / "sessions"
+    session_store.DOCUMENTS_DIR = workdir / "documents"
     from backend.api.main import app
     from backend.api.routers import tailor, cover_letter
     from backend.llm_integration import LLM_CALL as resume, COVER_LETTER_CALL as cl, POSTING_CALL as posting

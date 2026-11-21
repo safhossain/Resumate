@@ -14,7 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from backend import loading_spinner
-from .routers import upload, placeholders, tailor, sessions, output, cover_letter, runs
+from .routers import upload, placeholders, tailor, sessions, output, cover_letter, runs, replace_file, documents
 from . import session_store
 
 # Runs execute on parallel background threads; console spinners would
@@ -43,6 +43,8 @@ app.include_router(sessions.router, prefix="/api", tags=["sessions"])
 app.include_router(output.router, prefix="/api", tags=["output"])
 app.include_router(cover_letter.router, prefix="/api", tags=["cover-letter"])
 app.include_router(runs.router, prefix="/api", tags=["runs"])
+app.include_router(replace_file.router, prefix="/api", tags=["replace-file"])
+app.include_router(documents.router, prefix="/api", tags=["documents"])
 
 # Serve session artefacts (PDF previews, etc.) as static files
 _sessions_dir = session_store.SESSIONS_DIR

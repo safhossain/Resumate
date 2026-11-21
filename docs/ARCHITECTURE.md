@@ -67,7 +67,8 @@ scripts/                     knobs.py and focused regression checks
 prototyping/                 experiments only
 ```
 
-Gitignored personal data: `backend/sessions/`, `backend/outputs/`,
+Gitignored personal data: `backend/sessions/`, `backend/documents/` (saved
+cover letters), `backend/outputs/`,
 `backend/templates/`, `backend/resources/` (ACC, personal voice guide),
 `backend/fields*.json`, `backend/sensitive_fields.json`, `.env`.
 
@@ -179,10 +180,11 @@ posting -> declutter (retry model; cached per raw posting; raw on failure)
 - `main.py`: app, routers under `/api`, static session artifacts,
   `GET /api/health`.
 - `models.py`: Pydantic request/response models.
-- `session_store.py`: all `session.json` I/O. Per-session re-entrant lock
-  around load-modify-save; atomic writes (temp file + `os.replace`). CRUD
-  takes `doc: "resume" | "cover_letter"`. Placeholder dict order is the UI
-  list order.
+- `session_store.py`: all `session.json` and library I/O. Per-session
+  re-entrant lock around load-modify-save (plus the lock of the saved cover
+  letter it links to, see below); atomic writes (temp file + `os.replace`).
+  CRUD takes `doc: "resume" | "cover_letter"`. Placeholder dict order is the
+  UI list order.
 - `runs.py`: background runs (below).
 - `table_actions.py`: table state, action validation/application, and
   requirement-table detection/rendering.
@@ -195,9 +197,11 @@ Routes (all under `/api`):
 | Router | Routes |
 |---|---|
 | upload | `POST /upload` |
-| placeholders | `POST /placeholder`; `PATCH /placeholder/{sid}/reorder`; `PATCH /placeholder/{sid}/{key}/resize`, `/rename`, `/type`, `/value`; `DELETE /placeholder/{sid}/{key}` (all take `?doc=`) |
+| placeholders | `POST /placeholder`; `PATCH /placeholder/{sid}/reorder`; `PATCH /placeholder/{sid}/{key}/resize`, `/rename`, `/type`, `/value`; `POST /placeholder/{sid}/{key}/reattach`; `DELETE /placeholder/{sid}/{key}`, `/{key}/detached` (all take `?doc=`) |
+| replace_file | `POST /sessions/{sid}/replace-file`, `/replace-file/undo`; `DELETE /sessions/{sid}/replace-file/report` (all take `?doc=`) |
 | tailor | `POST /generate-template`; `POST /tailor`, `POST /retry` (202 runs); `GET /models` |
-| cover_letter | `POST /cover-letter/upload`; `DELETE /cover-letter/{sid}`; `GET /cover-letter/voice-guide`; `POST /cover-letter/generate` (202 run) |
+| cover_letter | `POST /cover-letter/upload`; `POST /sessions/{sid}/cover-letter/link`; `DELETE /cover-letter/{sid}`; `GET /cover-letter/voice-guide`; `POST /cover-letter/generate` (202 run) |
+| documents | `GET /documents?kind=cover_letter`; `PATCH /documents/{id}/name`; `DELETE /documents/{id}` |
 | sessions | `GET /sessions`, `GET /sessions/{sid}`; `PATCH /sessions/{sid}/name`, `/starred`, `/acc`, `/additional-instructions`, `/cl-instructions`, `/model-prefs`, `/auto-generate-cover-letter`; `DELETE /sessions/{sid}`, `/sessions/all` |
 | output | `GET /output/{sid}/{oid}/preview`, `/download`, `/download/stage/{stage}`, `/download/stage/{stage}/tex` |
 | runs | `GET /runs/{rid}`; `POST /runs/{rid}/cancel`; `GET /sessions/{sid}/active-run` |
@@ -212,6 +216,10 @@ check and the save that claims a name hold one cross-session lock
 before names existed have `name: null`; `effective_name` gives them the
 auto-name, so the API always returns a name and old duplicates are visible
 without a migration.
+
+Document fields added by "replace file" (resume root and `cover_letter`;
+all default safely): `revision` (1), `detached_placeholders` ([]),
+`last_replace` (null), `revision_history` ([]).
 
 Session fields added by the rework (all default safely for old sessions):
 `cl_instructions`, `model_prefs` (`{resume, resume_retry, cl, cl_retry}`,
@@ -230,6 +238,86 @@ Errors: LLM/provider failures become a failed run with `error_code` 502 and
 render failure after a successful first call is a partial success with
 `render_error`, a red banner in the preview (with "Likely" brace culprits
 from `brace_utils.format_brace_culprit_report`) and diffs still returned.
+
+## Cover-letter library (saved, shareable letters)
+
+An uploaded cover letter is saved in `backend/documents/<document_id>/`
+(`document.json`: `document_id`, `kind`, `name`, timestamps, plus the same
+fields an embedded cover letter has; `cl_original.*`; preview `cl_template.*`;
+`revisions/`). The session links to it: `session.json` keeps only
+`cover_letter: {document_id, outputs, stale}`, so generated letters stay per
+session while the document (file, placeholders, sensitive values, versions)
+is shared by every session that links it.
+
+- **One view, two files.** `session_store._load` merges the linked document
+  into `cover_letter` (plus `document_name`) and `_save` splits it back out
+  (`SESSION_CL_KEYS` stay, everything else is written to the document when
+  changed). Every route, run and the replace feature therefore work on
+  `session["cover_letter"]` unchanged; file paths (`original_file_path`,
+  `template_file_path`, `revision_dir`) point into the library folder.
+- **Locks.** `session_lock(sid)` takes the session's lock and then the linked
+  document's lock, so two sessions editing one letter never lose an update.
+  Nothing takes a session lock while holding a document lock.
+- **Embedded letters** (sessions from before the library, freeform-only
+  slots) have no `document_id` and work exactly as before.
+  `scripts/migrate_cover_letters.py` moves embedded letters into the library
+  (dry run by default; byte-identical files become one saved letter using the
+  newest mapping; backups under each session's `backup_pre_library/`;
+  `--restore` undoes it).
+- **Routes.** Upload saves a new document (named after the file, numbered if
+  taken; names are unique among saved letters like session names) and links
+  it. `.../cover-letter/link` uses a saved one. Linking or uploading replaces
+  the session's previous letter and deletes the letters generated from it
+  there; the previous document stays in the library. `DELETE
+  /cover-letter/{sid}` unlinks (and deletes this session's generated letters).
+  `DELETE /documents/{id}` is a 409 while any session links it. A document
+  deleted outside the app turns the link into an empty slot on next load,
+  keeping the session's generated letters.
+- `CoverLetterInfo` adds `document_id`, `document_name` and
+  `shared_session_count` (other sessions using the same letter).
+
+## Replacing a document's file (`routers/replace_file.py`)
+
+`POST /sessions/{sid}/replace-file?doc=` takes an edited copy of the resume or
+cover letter (same format; a format change is a 400) and keeps its
+placeholders where it can. 409 while a run or another replace is in progress.
+
+1. The new file is processed like an upload (`raw_text`, structure, hazards,
+   hidden text) from a staging file, so a failure changes nothing.
+2. `placeholder_rebase.rebase_placeholders` diffs the old and new `raw_text`
+   (difflib, no autojunk) and maps each placeholder: **exact** (ends in
+   unchanged text, same text; offsets shift), **edited** (ends in unchanged
+   text, inner text changed but at least `REBASE_MIN_SIMILARITY` similar;
+   a change that starts at the span's start or ends at its end belongs to the
+   span), **relocated** (the old text occurs exactly once in the new text) or
+   **detached**. Spans never gain or lose a line break; insertions at an edge
+   stay outside; overlapping carried spans keep the better-anchored one. A
+   sensitive `value` that was an unedited copy follows the new text.
+3. Resume outputs without a template snapshot (made before runs) get one:
+   the pre-replace template is written to the archive folder and recorded as
+   their `template_path` / `placeholders_snapshot`, so retries and cover
+   letters from them behave as before.
+4. The previous file and the document's `DOC_STATE_KEYS` are archived in
+   `revisions/<doc>/r<n>/` (`original.*`, `state.json`), then the new file
+   replaces `original.*` (resume `.tex`: preview PDF rebuilt) and the document
+   gets the carried placeholders, `detached_placeholders` (each with its old
+   `position` and the key it followed, `after`), `revision` n+1, a
+   `revision_history` entry and `last_replace` (the report: counts and
+   per-key status with old/new text). `docx_structure` becomes `"v2"`.
+
+For a saved cover letter the archive lives in the library folder and a
+replace or undo from any linked session applies to all of them (one replace
+at a time per document).
+
+`/replace-file/undo` restores `r<n-1>` (file and state); the archive stays.
+`DELETE /replace-file/report` clears `last_replace`. `POST
+/placeholder/{sid}/{key}/reattach` gives a detached placeholder a new span
+(same checks as creating one) and reinserts it after `after`; `DELETE
+/placeholder/{sid}/{key}/detached` drops it. Detached keys stay reserved for
+create and rename. **While a sensitive placeholder is detached, `/tailor`,
+`/generate-template` (resume) and `/cover-letter/generate` (either document)
+answer 400** (`reject_if_detached_sensitive`): its text may have changed and
+`_verify_no_sensitive_leak` only knows the old text.
 
 ## Background runs (`backend/api/runs.py`)
 

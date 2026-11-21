@@ -5,6 +5,8 @@ import { usePipelineStore } from '../stores/pipeline'
 import { sanitizeKey } from '../stores/session'
 import type { JinjaHazard, PlaceholderResponse } from '../api/client'
 import { showFlash } from '../utils/flash'
+import { parseApiError } from '../utils/apiError'
+import ReplaceReportBanner from './ReplaceReportBanner.vue'
 
 const session = useSessionStore()
 const pipeline = usePipelineStore()
@@ -655,6 +657,21 @@ async function markAs(type: 'tailor' | 'sensitive') {
   await doCreatePlaceholder(type, undefined)
 }
 
+/** Give a placeholder left detached by a file replace this selection. */
+async function attachDetached(key: string) {
+  if (!popover.value || !key) return
+  const { text, startOffset, endOffset } = popover.value
+  try {
+    const result = await session.reattachPlaceholder(key, text, startOffset, endOffset)
+    closePopover()
+    showFlash(`Attached ${key} to the selected text.`, 'info')
+    if (result?.warning) showToast(result.warning, 'warning', 8000)
+  } catch (e) {
+    showToast(`Couldn't attach ${key}: ${parseApiError(e).message}`, 'error')
+    closePopover()
+  }
+}
+
 async function confirmQuickLabel() {
   if (!popover.value?.pendingType) return
   if (quickLabelDuplicate.value) return   // block enter on duplicate
@@ -1006,6 +1023,9 @@ watch(
       </p>
     </div>
 
+    <!-- summary of the last "Replace file" (Undo / Dismiss) -->
+    <ReplaceReportBanner v-if="session.hasSession" />
+
     <!-- empty state -->
     <div
       v-if="!session.hasSession"
@@ -1091,6 +1111,19 @@ watch(
         >
           ✕
         </button>
+        <!-- re-attach a placeholder that lost its place in a file replace -->
+        <select
+          v-if="session.activeDetached.length"
+          class="ml-0.5 max-w-44 rounded border border-red-800/60 bg-gray-900 px-1.5 py-1 text-xs text-red-200 focus:outline-none focus:ring-1 focus:ring-red-500"
+          aria-label="Attach a detached placeholder to this text"
+          title="Attach a placeholder that lost its place when the file was replaced"
+          @change="attachDetached(($event.target as HTMLSelectElement).value)"
+        >
+          <option value="">Attach to…</option>
+          <option v-for="d in session.activeDetached" :key="d.key" :value="d.key">
+            {{ d.key }} ({{ d.type }})
+          </option>
+        </select>
       </template>
 
       <!-- phase 2: quick label naming -->

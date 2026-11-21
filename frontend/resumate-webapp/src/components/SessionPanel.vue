@@ -3,6 +3,7 @@ import { computed, nextTick, ref } from 'vue'
 import { useSessionStore } from '../stores/session'
 import { usePipelineStore } from '../stores/pipeline'
 import { showFlash } from '../utils/flash'
+import { parseApiError } from '../utils/apiError'
 import {
   SESSION_NAME_MAX,
   cleanSessionName,
@@ -21,17 +22,7 @@ const expanded = ref(true)
 const pendingUpload = ref<{ file: File; suggested: string } | null>(null)
 const uploadNameError = ref<string | null>(null)
 
-function errorStatus(err: unknown): { status: number | null; message: string } {
-  const raw = err instanceof Error ? err.message : String(err)
-  const m = raw.match(/^(\d{3}): ([\s\S]*)$/)
-  if (!m) return { status: null, message: raw }
-  let message = m[2]
-  try {
-    const detail = JSON.parse(m[2])?.detail
-    if (typeof detail === 'string') message = detail
-  } catch { /* plain-text body */ }
-  return { status: Number(m[1]), message }
-}
+const errorStatus = parseApiError
 
 function toggleExpanded() {
   expanded.value = !expanded.value
@@ -90,6 +81,40 @@ async function uploadAs(file: File, name: string) {
 function cancelUpload() {
   pendingUpload.value = null
   uploadNameError.value = null
+}
+
+/* ── replace the resume file, keeping placeholders ──────────────── */
+const replaceInput = ref<HTMLInputElement | null>(null)
+const replacing = ref(false)
+
+function onReplaceClick() {
+  if (pipeline.isRunning || replacing.value) return
+  replaceInput.value?.click()
+}
+
+async function onReplaceFile(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  replacing.value = true
+  try {
+    session.activeDoc = 'resume'
+    const report = await session.replaceFile('resume', file)
+    if (report) {
+      const left = report.counts.detached
+      showFlash(
+        left
+          ? `File replaced. ${left} placeholder${left === 1 ? '' : 's'} need${left === 1 ? 's' : ''} re-marking.`
+          : 'File replaced. All placeholders carried over.',
+        left ? 'warning' : 'info',
+      )
+    }
+  } catch (err: unknown) {
+    showFlash(`Replace failed: ${errorStatus(err).message}`, 'error')
+  } finally {
+    replacing.value = false
+  }
 }
 
 /* ── renaming saved sessions ─────────────────────────────────────── */
@@ -213,6 +238,22 @@ async function openSession(id: string) {
         <span class="ml-1.5 px-1.5 py-0.5 bg-gray-800 rounded text-gray-400 uppercase text-[10px]">
           {{ session.fileFormat }}
         </span>
+        <button
+          type="button"
+          class="ml-1.5 cursor-pointer rounded px-1.5 py-0.5 text-[10px] text-gray-400 hover:bg-gray-800 hover:text-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
+          :disabled="pipeline.isRunning || replacing"
+          :title="pipeline.isRunning
+            ? 'Wait for the run to finish'
+            : `Swap in an edited copy of this resume (.${session.fileFormat}); placeholders carry over where the text still matches`"
+          @click="onReplaceClick"
+        >{{ replacing ? 'Replacing…' : 'Replace file…' }}</button>
+        <input
+          ref="replaceInput"
+          type="file"
+          class="hidden"
+          :accept="`.${session.fileFormat}`"
+          @change="onReplaceFile"
+        />
       </div>
 
       <!-- saved sessions: loading / error states (API may still be starting) -->

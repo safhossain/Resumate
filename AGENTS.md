@@ -68,6 +68,8 @@ backend/
                            and removal guards shared by CLI + webapp
                            page_fit_plan.py = fewest, cheapest one-line
                            edits for a measured page overflow
+                           placeholder_rebase.py = carry placeholders over
+                           to an edited copy of the file (raw_text diff)
   api/
     main.py                FastAPI app, CORS, /api/health, static sessions
     models.py              Pydantic request/response models
@@ -76,7 +78,10 @@ backend/
     runs.py                background runs: registry, checkpoints, commit
                            gate, cancel (tailor, retry, cover letter)
     routers/               upload, placeholders, tailor (+ /retry, /models),
-                           sessions, output, cover_letter, runs (status/cancel)
+                           sessions, output, cover_letter (+ link), runs
+                           (status/cancel), replace_file (replace a
+                           document's file, undo), documents (saved cover
+                           letters: list, rename, delete)
     table_actions.py       docx table add/delete/edit for cover letters
     reserved_placeholders.py, preview.py
 frontend/resumate-webapp/src/
@@ -125,6 +130,16 @@ python -m backend.main -h           # CLI help; `examples` prints usage examples
     structural removal guards, edit planning, the verify loop and undo step.
   - `python scripts/check_session_names.py` checks unique session names
     (upload, rename, legacy duplicates, list order) in a temporary folder.
+  - `python scripts/check_replace_file.py` checks replace file / undo /
+    re-attach / discard, the detached-sensitive block and frozen outputs in
+    a temporary folder. `python scripts/check_placeholder_rebase.py` (no
+    venv needed) checks the carry-over rules; `--sessions OLD NEW [doc]`
+    prints counts for two local sessions.
+  - `python scripts/check_cover_letter_library.py` checks saved cover letters
+    (sharing, per-session generated letters, names, delete rules, embedded
+    letters, concurrent edits, migration) in a temporary folder.
+    `python scripts/migrate_cover_letters.py` (dry run; `--apply`,
+    `--restore`) moves embedded letters into the library.
   - `python -m backend.main ... -o stream` prints the raw LLM reply without
     writing files.
   - `python -m backend.main -n -f tex` renders without calling the LLM.
@@ -145,6 +160,9 @@ for recorded results and coverage limits.
   to the same `[KEY]` markers before every LLM call that carries it.
   The cover-letter voice guide is redacted the same way, using known sensitive
   values from both the resume and cover letter before the guide is sent.
+  After a file replace, a detached sensitive placeholder blocks `/tailor`,
+  `/generate-template` and `/cover-letter/generate` until it is re-attached
+  or discarded (`reject_if_detached_sensitive`).
   For `.docx`, the text sent to the LLM is `visible_text()` (body + table
   cells, the same walk as the viewer), never `docx2txt`: header, footer and
   text-box text can't be seen or marked, so it is never sent. It stays in the
@@ -212,7 +230,12 @@ for recorded results and coverage limits.
   not a failure.
 - **Sessions.** Persist only through `backend/api/session_store.py`.
   Placeholder dict order is meaningful (it is the list order in the UI). New
-  session fields need defaults so old sessions still load.
+  session fields need defaults so old sessions still load. A linked cover
+  letter lives in the library (backend/documents, created on first use);
+  `_load`/`_save` merge
+  and split it, so always read and write `session["cover_letter"]` through
+  the store and take locks with `session_lock` (it also locks the linked
+  document). Only `document_id`, `outputs` and `stale` belong in the session.
 - **Runs.** `/tailor`, `/retry` and `/cover-letter/generate` return 202
   `{run_id}` at once; the work runs on a background thread
   (`backend/api/runs.py`) and the UI polls `GET /runs/{id}`. One active run
@@ -241,7 +264,8 @@ for recorded results and coverage limits.
   tailor. Keep new disk/LLM routes `def`, and keep LLM work in runs.
 - Run state is in memory: restarting the API (including `--reload` on a
   backend save) drops in-flight runs, and the UI reports the run as lost.
-- Gitignored personal data: `backend/sessions/`, `backend/outputs/`,
+- Gitignored personal data: `backend/sessions/`, backend/documents (saved
+  cover letters), `backend/outputs/`,
   `backend/templates/`, `backend/resources/`, `backend/fields*.json`,
   `backend/sensitive_fields.json`, `.env`. The untracked `me/` folder also
   holds a real resume. Never commit these or paste their contents anywhere.

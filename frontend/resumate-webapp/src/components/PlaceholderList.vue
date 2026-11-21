@@ -2,9 +2,28 @@
 import { ref, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { useSessionStore, sanitizeKey } from '../stores/session'
 import { showFlash } from '../utils/flash'
+import { parseApiError } from '../utils/apiError'
 import { RESERVED_SENSITIVE_KEYS } from '../utils/reservedKeys'
 
 const session = useSessionStore()
+
+/* ── placeholders detached by a file replace ─────────────────────── */
+const discarding = ref<string | null>(null)
+
+async function discardDetached(key: string, type: string) {
+  const what = type === 'sensitive'
+    ? 'Its value is dropped, and the text it covered (if still in the file) is no longer protected.'
+    : 'It will no longer be tailored.'
+  if (!window.confirm(`Discard placeholder "${key}"? ${what}`)) return
+  discarding.value = key
+  try {
+    await session.discardDetached(key)
+  } catch (err) {
+    showFlash(`Could not discard ${key}: ${parseApiError(err).message}`, 'error')
+  } finally {
+    discarding.value = null
+  }
+}
 
 /* ── autoscroll ───────────────────────────────────────────────────── */
 const autoscroll = ref(true)
@@ -15,7 +34,8 @@ watch(
   async () => {
     if (!autoscroll.value || !listEl.value) return
     await nextTick()
-    listEl.value.scrollTop = listEl.value.scrollHeight
+    // The list may have unmounted meanwhile (document switch, replace, undo).
+    if (listEl.value) listEl.value.scrollTop = listEl.value.scrollHeight
   },
 )
 
@@ -212,7 +232,7 @@ async function onToggleType(key: string) {
 </script>
 
 <template>
-  <div class="p-4 border-b border-gray-800" v-if="session.activePlaceholderList.length">
+  <div class="p-4 border-b border-gray-800" v-if="session.activePlaceholderList.length || session.activeDetached.length">
     <div class="flex items-center justify-between mb-2">
       <div class="flex items-center gap-1.5">
         <p class="text-xs text-gray-500 uppercase tracking-wider">
@@ -243,6 +263,50 @@ async function onToggleType(key: string) {
         />
         Autoscroll
       </label>
+    </div>
+
+    <!-- placeholders that lost their place when the file was replaced -->
+    <div
+      v-if="session.activeDetached.length"
+      class="mb-2 rounded-lg border border-red-900/60 bg-red-950/30 p-2"
+      role="region"
+      aria-label="Placeholders to re-mark"
+    >
+      <p class="text-[11px] font-semibold text-red-300">
+        Needs re-marking ({{ session.activeDetached.length }})
+      </p>
+      <p class="mt-0.5 text-[10px] leading-snug text-red-200/70">
+        Their text changed too much in the new file. Select the new text in the document and
+        choose <b class="text-red-200">Attach to</b>, or discard ones you no longer need.
+        <template v-if="session.activeDetached.some((d) => d.type === 'sensitive')">
+          <b class="text-red-200">Runs are blocked</b> until every sensitive one is attached or discarded.
+        </template>
+      </p>
+      <ul class="mt-1.5 max-h-32 space-y-1 overflow-y-auto">
+        <li
+          v-for="d in session.activeDetached"
+          :key="d.key"
+          class="flex items-start gap-2 rounded bg-gray-900/60 px-2 py-1"
+        >
+          <span
+            class="mt-1 h-2 w-2 flex-shrink-0 rounded-full"
+            :class="d.type === 'tailor' ? 'bg-blue-500' : 'bg-amber-500'"
+            :title="d.type"
+          />
+          <div class="min-w-0 flex-1">
+            <p class="truncate font-mono text-xs" :class="d.type === 'tailor' ? 'text-blue-400' : 'text-amber-400'">{{ d.key }}</p>
+            <p class="truncate text-[10px] text-gray-500" :title="d.selected_text">was: {{ d.selected_text }}</p>
+          </div>
+          <button
+            type="button"
+            class="flex-shrink-0 cursor-pointer rounded px-1 text-xs text-gray-500 hover:text-red-400 disabled:opacity-50"
+            :disabled="discarding === d.key"
+            :aria-label="`Discard ${d.key}`"
+            title="Discard this placeholder"
+            @click="discardDetached(d.key, d.type)"
+          >✕</button>
+        </li>
+      </ul>
     </div>
 
     <ul ref="listEl" class="space-y-1.5 max-h-56 overflow-y-auto pr-3">
@@ -330,6 +394,12 @@ async function onToggleType(key: string) {
             @click="startRename(ph.key)"
           >
             {{ ph.key }}
+            <span
+              v-if="session.activeReviewKeys.has(ph.key)"
+              class="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-amber-400 align-middle"
+              title="Its text changed or moved in the replaced file: worth a quick look"
+              aria-label="changed by the file replace"
+            />
           </button>
 
           <!-- selected text preview (value of the highlight; still selectable) -->

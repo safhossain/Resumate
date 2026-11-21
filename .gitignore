@@ -5,6 +5,7 @@
 # Personal data (real resumes, contact details, generated outputs)
 me/
 backend/sessions/
+backend/documents/
 backend/outputs/
 backend/postings_new/
 backend/resources/

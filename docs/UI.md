@@ -57,6 +57,9 @@ check succeeds: Vite is up before uvicorn finishes importing.
 - Sessions saved before names were unique can share one; they carry an amber
   **duplicate name** tag until one is renamed. The current-session line shows
   the name, with the file name on hover.
+- **Replace file…** on the current-session line swaps in an edited copy of
+  the resume (same format) and keeps its placeholders where the text still
+  matches. Disabled while a run is going. See "Replacing a file" below.
 
 ## Two documents (`activeDoc`)
 
@@ -93,6 +96,10 @@ empty start view the minimized pane shows a small floating tab instead.
   navigation and before a rename/type/resize/delete of that placeholder.
 - Reserved keys (e.g. `date_0`) are forced sensitive with a toast and are
   filled with today's date (browser timezone) at generation.
+- After a file replace, placeholders whose text changed or moved carry a small
+  amber dot until the replace summary is dismissed, and placeholders that lost
+  their place sit in a red **Needs re-marking** tray above the list (key, old
+  text, discard button). Their keys stay reserved while they wait.
 
 ## Job posting panel (`JobPostingPanel`)
 
@@ -110,8 +117,24 @@ empty start view the minimized pane shows a small floating tab instead.
 ## Cover letter panel (`CoverLetterPanel`)
 
 - No upload: Generate later writes a freeform `.txt` letter.
-- Uploaded: format badge, hazard note, view/mark, Replace (clears letter
-  placeholders and outputs), remove, CL Pages (docx/tex only).
+- Uploaded: format badge, the saved letter's name (file name on hover),
+  hazard note, view/mark, Replace, remove, CL Pages (docx/tex only). When
+  other sessions use the same saved letter, a teal note says how many and that
+  placeholder edits and file replaces apply there too. **✕** removes the letter
+  from this session (and the letters generated here); a saved letter stays in
+  the library. **Replace file…** opens a dialog: **Keep placeholders**
+  (recommended: an edited copy of the same letter and format, see "Replacing a
+  file"; sessions sharing it get the new file too) or **Start fresh** (upload a
+  different letter: saved as a new letter and used here, the current one stays
+  saved, this session's generated letters are cleared).
+- **Saved cover letters (n)**: a collapsible list (collapsed by default,
+  shown once any letter is saved) styled like Saved sessions. Every uploaded
+  letter is saved here. Click a row to use that letter in this session (a
+  confirm appears when that would remove this session's current letter or its
+  generated letters); the one in use is highlighted with an **in use** tag.
+  Hover shows the file and which sessions use it. The pencil renames inline
+  (unique names; Enter saves, Esc/blur cancels); **✕** deletes, only when no
+  session uses it.
 - **CL model** ("resume's model" by default) and **CL retry model** ("same as
   CL model"; disabled for unpaged letters).
 - **Cover letter instructions**: saved with the session, sent only to letter
@@ -120,6 +143,26 @@ empty start view the minimized pane shows a small floating tab instead.
   output; skipped when the resume output has a `render_error`. Checked by
   default, saved per session and restored when that session reopens.
   **Default settings** checks it again and saves the reset.
+
+## Replacing a file
+
+- Placeholders are carried over by comparing the old and new text: unchanged
+  ones keep their text; ones whose text was edited inside (still similar)
+  take the new text; ones whose text moved elsewhere are re-attached there;
+  the rest need re-marking. A sensitive value you never edited follows its new
+  text; a value you typed is kept.
+- A blue summary above the document says how many of each, with **Show what
+  changed** (old and new text), **Undo replace** (back to the previous file
+  and placeholders; later placeholder changes are lost) and dismiss.
+- To re-mark: select the new text and pick the placeholder in **Attach to…**
+  at the end of the selection popover. It returns to its old place in the
+  list with its key, type and value.
+- While a **sensitive** placeholder is waiting, **Tailor Resume** (resume) or
+  **Generate Cover Letter** (either document) is disabled with the reason in
+  its tooltip: its text may have changed, so it could otherwise reach the LLM
+  unmarked. Attach or discard it first.
+- Earlier outputs keep working: retries and cover letters from outputs made
+  before the replace use the file they were made from.
 
 ## Runs
 

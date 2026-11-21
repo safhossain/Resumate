@@ -169,6 +169,24 @@ def _reject_if_jinja_hazards(session: dict) -> None:
         )
 
 
+def reject_if_detached_sensitive(view: dict, what: str) -> None:
+    """400 while a sensitive placeholder is detached after a file replace.
+
+    Its text may have changed in the new file (a new phone number), and the
+    leak check only knows the old text, so the new value could reach the LLM
+    unmarked. The user re-attaches or discards it first.
+    """
+    keys = [d.get("key") for d in view.get("detached_placeholders") or []
+            if d.get("type") == "sensitive"]
+    if keys:
+        raise HTTPException(
+            400,
+            f"{what} is blocked: sensitive placeholder(s) {', '.join(keys)} lost their place "
+            "when the file was replaced. Re-attach them to the new text or discard them first, "
+            "so no personal detail is sent to the LLM unmarked.",
+        )
+
+
 def _handler_for(fmt: str, template_path: Path, out_dir: Path):
     if fmt == "docx":
         return DOCXf(template_path, out_dir)
@@ -777,6 +795,7 @@ def generate_template(body: GenerateTemplateRequest):
         raise HTTPException(400, "No placeholders defined — mark regions first")
 
     _reject_if_jinja_hazards(session)
+    reject_if_detached_sensitive(session, "Generating the template")
 
     _generate_template_files(body.session_id, session)
     template_path = session_store.template_file_path(body.session_id)
@@ -805,6 +824,7 @@ def tailor(req: TailorRequest):
     if not session["placeholders"]:
         raise HTTPException(400, "No placeholders defined")
     _reject_if_jinja_hazards(session)
+    reject_if_detached_sensitive(session, "Tailoring")
 
     model = resolve_model_or_400(req.model, DEFAULT_MODEL)
     # The retry model also runs the posting declutter; empty = same as model.

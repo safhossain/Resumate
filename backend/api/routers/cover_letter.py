@@ -1,9 +1,14 @@
-"""Generate-CoverLetter endpoints: upload/remove the cover-letter document
-and run the generation pipeline (template mode or freeform .txt fallback).
+"""Generate-CoverLetter endpoints: upload / link / remove the cover-letter
+document and run the generation pipeline (template mode or freeform .txt
+fallback).
 
 Design decisions (see Generate-CoverLetter plan + discussion):
 - The cover letter is a sub-document slot on the resume session — shared
   posting/model/faux, one save/load. mod_deg does NOT apply to cover letters.
+- An uploaded letter is saved in the library (``session_store`` "cover-letter
+  library") and linked from the session, so other sessions can use the same
+  mapped letter. Generated letters stay per session. Sessions from before the
+  library keep their embedded letter until migrated.
 - Generation always bases itself on a specific resume output; the tailored
   resume is passed to the LLM with sensitive tokens masked as [MARKERS].
 - Table actions (add/delete rows, edit cells) are wired for docx cover
@@ -31,6 +36,7 @@ from __future__ import annotations
 
 import html as html_mod
 import re
+import shutil
 import time
 import uuid
 from datetime import datetime, timezone
@@ -61,6 +67,7 @@ from ..models import (
     CoverLetterInfo,
     CoverLetterResponse,
     CoverLetterUploadResponse,
+    LinkCoverLetterRequest,
     RunStartResponse,
     PageInfoResponse,
     TableActionLogEntry,
@@ -76,6 +83,7 @@ from .tailor import (
     _normalize_tex_values,
     _session_or_404,
     _split_placeholder_dicts,
+    reject_if_detached_sensitive,
     resolve_model_or_400,
     snapshot_template,
     start_snapshot_run,
@@ -108,15 +116,29 @@ def _reject_if_cl_run_active(session_id: str) -> None:
         )
 
 
-@router.post("/cover-letter/upload", response_model=CoverLetterUploadResponse)
-def upload_cover_letter(session_id: str = Form(...), file: UploadFile = File(...)):
-    session = _session_or_404(session_id)
-    _reject_if_cl_run_active(session_id)
+def cover_letter_info(session_id: str) -> CoverLetterInfo | None:
+    """The session's cover letter for the API, with library details."""
+    cl = session_store.get_session(session_id).get("cover_letter")
+    if not cl:
+        return None
+    shared = 0
+    if cl.get("document_id"):
+        shared = max(0, session_store.linked_session_count(cl["document_id"]) - 1)
+    return CoverLetterInfo(**{**cl, "shared_session_count": shared})
 
-    # Replace: wipe prior CL files/outputs before writing the new original (handles
-    # format changes e.g. docx → tex leaving stale cl_original.docx behind).
-    if session.get("cover_letter"):
-        session_store.clear_cover_letter_artifacts(session_id)
+
+@router.post("/cover-letter/upload", response_model=CoverLetterUploadResponse)
+def upload_cover_letter(
+    session_id: str = Form(...),
+    file: UploadFile = File(...),
+    name: str | None = Form(None),
+):
+    """Save an uploaded cover letter in the library and use it in this
+    session. Named after the file (numbered if taken) unless *name* is given.
+    The session's previous letter stays in the library; letters generated
+    from it are removed from this session."""
+    _session_or_404(session_id)
+    _reject_if_cl_run_active(session_id)
 
     filename = file.filename or "cover_letter"
     suffix = Path(filename).suffix.lower()
@@ -127,30 +149,24 @@ def upload_cover_letter(session_id: str = Form(...), file: UploadFile = File(...
         )
     file_format = {".docx": "docx", ".txt": "txt", ".tex": "tex"}[suffix]
 
-    sdir = session_store.SESSIONS_DIR / session_id
-    original_path = sdir / f"cl_original{suffix}"
-    content = file.file.read()
-    with open(original_path, "wb") as f:
-        f.write(content)
+    document_id = session_store.new_document_id()
+    ddir = session_store.document_dir(document_id)
+    ddir.mkdir(parents=True, exist_ok=True)
+    original_path = ddir / f"cl_original{suffix}"
+    original_path.write_bytes(file.file.read())
 
-    tex_pdf_url: str | None = None
     try:
         if file_format == "docx":
             rendered_html, structure, raw_text = _process_docx(original_path)
-        elif file_format == "txt":
-            rendered_html, structure, raw_text = _process_lines(original_path)
         else:
             rendered_html, structure, raw_text = _process_lines(
-                original_path, extra_class="tex-line"
+                original_path, extra_class="tex-line" if file_format == "tex" else "",
             )
     except Exception as exc:
-        original_path.unlink(missing_ok=True)
+        shutil.rmtree(ddir, ignore_errors=True)
         raise HTTPException(500, f"Failed to process file: {exc}") from exc
 
-    jinja_hazards = find_jinja_hazards(raw_text, file_format)
-    hidden_hazard_count = _count_hidden_hazards(original_path, raw_text, file_format)
-
-    cl_data = {
+    fields = {
         "uploaded": True,
         "file_format": file_format,
         "original_filename": filename,
@@ -159,24 +175,48 @@ def upload_cover_letter(session_id: str = Form(...), file: UploadFile = File(...
         "document_structure": structure,
         "placeholders": {},
         "template_generated": False,
-        "outputs": [],
-        "jinja_hazards": jinja_hazards,
-        "hidden_hazard_count": hidden_hazard_count,
+        "jinja_hazards": find_jinja_hazards(raw_text, file_format),
+        "hidden_hazard_count": _count_hidden_hazards(original_path, raw_text, file_format),
         "hidden_text_parts": hidden_text_parts_for(original_path, file_format),
-        "tex_pdf_url": tex_pdf_url,
-        "stale": False,
+        "tex_pdf_url": None,
         "docx_structure": "v2",
     }
-    session_store.set_cover_letter(session_id, cl_data)
-    _ = session  # loaded only to 404 early on bad session ids
+    try:
+        session_store.create_document(
+            document_id, "cover_letter", fields,
+            name=name, fallback_name=session_store.default_session_name(filename),
+        )
+    except session_store.DocumentNameTaken as exc:
+        shutil.rmtree(ddir, ignore_errors=True)
+        raise HTTPException(409, f"{exc}. Choose a different name.") from exc
+    except ValueError as exc:
+        shutil.rmtree(ddir, ignore_errors=True)
+        raise HTTPException(400, str(exc)) from exc
+    session_store.link_cover_letter(session_id, document_id)
 
-    return CoverLetterUploadResponse(
-        session_id=session_id, cover_letter=CoverLetterInfo(**cl_data)
-    )
+    return CoverLetterUploadResponse(session_id=session_id, cover_letter=cover_letter_info(session_id))
+
+
+@router.post("/sessions/{session_id}/cover-letter/link", response_model=CoverLetterUploadResponse)
+def link_cover_letter(session_id: str, body: LinkCoverLetterRequest):
+    """Use a saved cover letter in this session (its placeholders come with
+    it). The previous letter stays in the library; letters generated from it
+    are removed from this session."""
+    _session_or_404(session_id)
+    _reject_if_cl_run_active(session_id)
+    try:
+        session_store.link_cover_letter(session_id, body.document_id)
+    except FileNotFoundError:
+        raise HTTPException(404, "Saved cover letter not found")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return CoverLetterUploadResponse(session_id=session_id, cover_letter=cover_letter_info(session_id))
 
 
 @router.delete("/cover-letter/{session_id}")
 def remove_cover_letter(session_id: str):
+    """Take the cover letter off this session (a saved one stays in the
+    library) and delete the letters generated from it."""
     _session_or_404(session_id)
     _reject_if_cl_run_active(session_id)
     session_store.remove_cover_letter(session_id)
@@ -273,6 +313,10 @@ def generate_cover_letter(req: CoverLetterGenerateRequest):
     session = _session_or_404(req.session_id)
 
     resume_output = _resume_output_or_400(req.session_id, req.output_id)
+    # Both documents' sensitive values scrub the ACC and voice guide below.
+    reject_if_detached_sensitive(session, "Cover-letter generation")
+    if session.get("cover_letter"):
+        reject_if_detached_sensitive(session["cover_letter"], "Cover-letter generation")
 
     resume_model = canonical_model_key(resume_output.get("model") or "")
     model = resolve_model_or_400(req.model, resume_model if resume_model in MODELS else DEFAULT_MODEL)

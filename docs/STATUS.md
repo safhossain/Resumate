@@ -39,6 +39,18 @@ runs; the UI reports the run as lost.
 
 ## Decisions
 
+- **Cover-letter library (2026-11-17).** Uploaded cover letters are saved
+  documents that sessions link to, so one mapped letter serves many sessions;
+  generated letters stay per session. Scoped to cover letters: a session is
+  still a resume workspace. Implemented as a merge/split inside
+  `session_store`, so routes and runs are unchanged. Older sessions keep their
+  embedded letter until `scripts/migrate_cover_letters.py --apply` is run.
+- **Replace a file, keep its placeholders (2026-11-17).** Resume and cover
+  letter can take an edited copy of their file; placeholders carry over by
+  diffing `raw_text`, the rest wait in a "needs re-marking" tray, and Undo
+  restores the previous file. Detached sensitive placeholders block runs.
+  Apply-then-undo was chosen over a preview step: the viewer shows the real
+  result and the previous version is archived. See `docs/ARCHITECTURE.md`.
 - **Unique session names (2026-11-17).** Names are display-only (everything
   else keys on `session_id`), so making them unique needed no data
   migration: sessions saved before this keep `name: null` and show the file
@@ -70,15 +82,8 @@ runs; the UI reports the run as lost.
 3. **PDF input**: `file_type_pdf.py` is a stub.
 4. **Table actions for the resume**: the protocol exists but is wired only for
    cover letters.
-5. **Replace a document's file, keep its placeholders** (resume and cover
-   letter): diff the old and new `raw_text`, shift placeholders that sit in
-   unchanged text, update ones edited inside, re-attach moved ones, and park
-   the rest in a "needs re-marking" tray. Block runs while a sensitive
-   placeholder is detached; freeze pre-run outputs' templates first; keep
-   each previous file for Undo. A probe on real sessions carried 27 of 28
-   resume placeholders and 19 of 19 cover-letter ones automatically.
-6. **Document library**: resumes and cover letters as their own entities,
-   linked from sessions, so one mapped cover letter serves many sessions.
+5. **Resume library** (optional): the same saved-document model for resumes,
+   if one mapped resume should serve several sessions.
 
 ## To do (later)
 
