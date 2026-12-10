@@ -22,5 +22,4 @@ venv first); see the root [`README.md`](../../README.md). Type-check with
   `SessionPanel` (collapsible upload and saved sessions, star controls),
   `CoverLetterPanel`, `JobPostingPanel`, `OutputPanel`, `FlashToast`.
 
-Design notes for agents: [`AGENTS.md`](../../AGENTS.md) and
-`.cursor/rules/webapp-*.mdc`.
+Notes for agents: [`AGENTS.md`](../../AGENTS.md).

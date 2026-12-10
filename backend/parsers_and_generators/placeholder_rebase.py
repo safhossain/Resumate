@@ -1,7 +1,7 @@
 """Carry placeholders over to a new version of the same document.
 
 Placeholders store ``start_offset`` / ``end_offset`` into the document's
-``raw_text`` (the offset contract in docs/ARCHITECTURE.md). When the user
+``raw_text`` (the offset contract). When the user
 replaces the file with an edited copy, the new ``raw_text`` is diffed against
 the old one and every placeholder is mapped through the diff:
 

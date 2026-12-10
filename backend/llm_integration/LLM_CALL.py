@@ -1,6 +1,6 @@
 """Resume LLM calls: the first tailoring call and the page-fit edit calls.
 
-Separation of duties (see docs/RECIPES.md and AGENTS.md):
+Separation of duties:
 
 - ``CALL`` (first tailoring call) does ALL the content work: reads the posting,
   mines the raw ACC, rewrites the placeholders, names the posting's key words.

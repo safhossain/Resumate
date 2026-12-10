@@ -162,7 +162,7 @@ def _process_docx(file_path: Path) -> tuple[str, list[dict], str]:
     """v2 docx structure: body paragraphs AND table cells, in document order.
 
     Each offset-mapped element is one `<div data-element-id data-offset>` per
-    the offset contract (see docs/ARCHITECTURE.md). Table cells are wrapped
+    the offset contract (placeholder offsets index raw_text). Table cells are wrapped
     in a real `<table>` scaffold for display, but the scaffold itself carries
     no offsets — only the per-cell inner divs do, so highlighting/selection
     logic treats cells exactly like paragraphs. Offsets must match
@@ -317,7 +317,7 @@ def upload_file(
 ):
     """Create a session from *file*. With *parsee_file* it is a Parsee
     session: *file* is the RecruiterResume and *parsee_file* the ParseeResume
-    (both .docx; docs/PARSEE_RESUME.md)."""
+    (both .docx)."""
     filename = file.filename or "upload"
     suffix = Path(filename).suffix.lower()
     parsee_filename = (parsee_file.filename or "parsee.docx") if parsee_file else None

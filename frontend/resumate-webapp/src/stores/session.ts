@@ -120,7 +120,7 @@ export const useSessionStore = defineStore('session', () => {
   /** Which document the viewer / placeholder list operate on. */
   const activeDoc = ref<DocKind>('resume')
 
-  /* ── Parsee sessions (docs/PARSEE_RESUME.md) ───────────────────────
+  /* ── Parsee sessions ───────────────────────
    * The resume above is the RecruiterResume; `parsee` is the ParseeResume.
    * Its placeholders mirror the RecruiterResume's by key name. */
   const sessionType = ref<SessionType>('standard')

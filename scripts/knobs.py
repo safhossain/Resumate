@@ -12,8 +12,9 @@ Copies that must change in lockstep carry a mirror tag:
     // KNOB-MIRROR reserved.keys: must match backend RESERVED_SENSITIVE_KEYS
 
 Tags work in any comment style: ``#``, ``//``, ``/* */`` and ``<!-- -->``.
-Every knob id also has a ``### <id>`` entry in docs/KNOBS.md that says what it
-controls, what else to update, and how to verify.
+The tag's description says what the knob controls; a mirror's says why the
+copy exists. (An optional docs/KNOBS.md with ``### <id>`` sections is still
+read and checked if it exists; the eval in evals/agent-docs removed it.)
 
 Usage (stdlib only, so any Python works; no venv needed)
 --------------------------------------------------------
@@ -25,7 +26,7 @@ Usage (stdlib only, so any Python works; no venv needed)
 ``--check`` verifies that:
   * every knob id has exactly one source tag in code,
   * every mirror tag points at a known knob,
-  * code tags and docs/KNOBS.md entries match one-to-one,
+  * code tags and docs/KNOBS.md entries match one-to-one (if that file exists),
   * file paths written in backticks in the agent docs still exist,
   * no tag sits inside a Python string (it would become prompt text).
 """
@@ -54,8 +55,9 @@ SKIP_DIRS = {"node_modules", "dist", "__pycache__", "sessions", "outputs", ".git
 # Docs whose backticked paths must exist (stale paths mislead agents).
 PATH_CHECKED_DOCS = [
     ROOT / "AGENTS.md",
-    ROOT / "docs" / "KNOBS.md",
-    ROOT / "docs" / "RECIPES.md",
+    ROOT / "README.md",
+    ROOT / "backend" / "README.md",
+    ROOT / "frontend" / "resumate-webapp" / "README.md",
 ]
 
 TAG_RE = re.compile(
@@ -247,7 +249,7 @@ def cmd_check(knobs: dict[str, Knob], sections: dict[str, str]) -> int:
         elif len(k.sources) > 1:
             where = ", ".join(t.where for t in k.sources)
             problems.append(f"{k.knob_id}: more than one source tag ({where}); use KNOB-MIRROR for copies")
-        if KNOBS_DOC.exists() and k.knob_id not in sections:
+        if KNOBS_DOC.exists() and k.knob_id not in sections:  # optional doc
             problems.append(f"{k.knob_id}: tagged in code but has no '### {k.knob_id}' entry in docs/KNOBS.md")
     for knob_id in sections:
         if knob_id not in knobs:

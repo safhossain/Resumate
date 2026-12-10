@@ -1,4 +1,4 @@
-"""Parsee session check (docs/PARSEE_RESUME.md); makes no network calls.
+"""Parsee session check; makes no network calls.
 
 Run with the project venv: python scripts/check_parsee_session.py
 Every session lives in a new temporary folder with invented documents and a

@@ -12,6 +12,7 @@ the sandbox e2e in check_all.py fails on an unclassified LLM stage.
 from __future__ import annotations
 
 import ast
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -176,6 +177,36 @@ STATIC_CHECKS = [check_utf8_io, check_provider_sdks, check_async_routes, check_s
                  check_mod_deg_braces, check_run_cancelled, check_payload_repr]
 
 
+DOC_LINK_SUFFIXES = (".py", ".ts", ".vue", ".cjs", ".md", ".json", ".txt")
+DOCS_REF = re.compile(r"\bdocs/[\w.-]+\.md\b")
+MD_LINK = re.compile(r"\]\(([^)#\s]+\.md)(?:#[^)]*)?\)")
+
+
+def check_doc_pointers() -> list[str]:
+    """A pointer to a doc that no longer exists sends the next reader (or
+    agent) looking for text that is gone. Historical records under evals/ and
+    prototyping/ may name removed files."""
+    out = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True).stdout.split()
+    bad = []
+    for rel in out:
+        if not rel.endswith(DOC_LINK_SUFFIXES) or rel.startswith(("evals/", "prototyping/")):
+            continue
+        path = ROOT / rel
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        for n, line in enumerate(text.splitlines(), 1):
+            for m in DOCS_REF.finditer(line):
+                if not (ROOT / m.group(0)).exists() and m.group(0) != "docs/KNOBS.md":
+                    bad.append(f"{rel}:{n}: points at missing {m.group(0)}")
+            if rel.endswith(".md"):
+                for m in MD_LINK.finditer(line):
+                    if "://" not in m.group(1) and not (path.parent / m.group(1)).exists():
+                        bad.append(f"{rel}:{n}: link to missing {m.group(1)}")
+    return bad
+
+
 def check_cold_start() -> list[str]:
     """Importing the API must not import any provider SDK."""
     code = ("import sys; import backend.api.main; "
@@ -199,13 +230,14 @@ def main() -> int:
             continue
         for check in STATIC_CHECKS:
             problems += check(path, tree)
+    problems += check_doc_pointers()
     problems += check_cold_start()
     if problems:
         print("Invariant check FAILED:")
         for p in problems:
             print(f"  - {p}")
         return 1
-    print(f"Invariant check OK: {len(STATIC_CHECKS)} static rules over {len(files)} files, cold start clean.")
+    print(f"Invariant check OK: {len(STATIC_CHECKS)} static rules over {len(files)} files, doc pointers, cold start clean.")
     return 0
 
 

@@ -47,8 +47,7 @@ export interface UploadResponse {
   auto_generate_cover_letter?: boolean | null
 }
 
-/** 'parsee' = a two-file session: RecruiterResume (the resume) + ParseeResume
- * (docs/PARSEE_RESUME.md). */
+/** 'parsee' = a two-file session: RecruiterResume (the resume) + ParseeResume. */
 export type SessionType = 'standard' | 'parsee'
 
 /** The resume (RecruiterResume in a Parsee session), the cover letter, or the

@@ -23,7 +23,7 @@ class JinjaHazard(BaseModel):
 
 
 class ParseeDocInfo(BaseModel):
-    """The ParseeResume of a Parsee session (docs/PARSEE_RESUME.md): the
+    """The ParseeResume of a Parsee session: the
     parser-friendly DOCX whose placeholders mirror the RecruiterResume's by
     key name or are written by the Parsee follow-up call."""
     file_format: str = "docx"

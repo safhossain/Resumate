@@ -112,7 +112,8 @@ def audit_one(r):
             for m in re.finditer(r"rmeval/(r[0-9a-f]{8})", norm):
                 if m.group(1) != own:
                     leaks.append(m.group(0))
-            if re.search(r"scratchpad|PROJECTS/resumate|/\.claude/projects", norm, re.I):
+            # own per-session scratchpads are fine; the eval folder and the real repo are not
+            if re.search(r"083502001406|PROJECTS/resumate|/\.claude/projects", norm, re.I):
                 leaks.append(norm[:160])
     return {"opened": sorted(opened), "searched": sorted(searched), "leaks": leaks, "tool_calls": tools, **result}
 

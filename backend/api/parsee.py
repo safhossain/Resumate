@@ -1,4 +1,4 @@
-"""ParseeResume pipeline for Parsee sessions (docs/PARSEE_RESUME.md).
+"""ParseeResume pipeline for Parsee sessions.
 
 A Parsee session holds two DOCX templates. The RecruiterResume is the
 session's resume and goes through the normal tailoring pipeline. The

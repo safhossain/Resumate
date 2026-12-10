@@ -1,4 +1,4 @@
-"""ParseeResume routes (Parsee sessions; docs/PARSEE_RESUME.md).
+"""ParseeResume routes (Parsee sessions).
 
 ``POST /parsee/regenerate`` remakes one resume output's ParseeResume from what
 that output stored (its first-pass values, template snapshots and posting),

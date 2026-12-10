@@ -22,7 +22,7 @@ const expanded = ref(true)
 const pendingUpload = ref<{ file: File; suggested: string; parseeFile?: File } | null>(null)
 const uploadNameError = ref<string | null>(null)
 
-/* ── Parsee sessions: two .docx files (docs/PARSEE_RESUME.md) ─────── */
+/* ── Parsee sessions: two .docx files ─────── */
 /** Upload mode: one resume, or a RecruiterResume + ParseeResume pair. */
 const parseeMode = ref(false)
 /** The RecruiterResume picked first, waiting for its ParseeResume. */

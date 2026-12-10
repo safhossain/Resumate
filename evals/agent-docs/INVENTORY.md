@@ -29,6 +29,9 @@ skills are generic web skills, unrelated to this repo.
 
 ## AGENTS.md, claim by claim
 
+The "Now" column is the pruned root (condition B). After the eval the
+prune rule shipped the minimal root (condition C) instead; see `REPORT.md`.
+
 | Section | Bytes (approx.) | Class | Now |
 |---|---:|---|---|
 | What this is | 900 | judgment (product promise) | kept, 5 lines |

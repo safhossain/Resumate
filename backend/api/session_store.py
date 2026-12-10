@@ -212,7 +212,7 @@ def run_dir(session_id: str, run_id: str) -> Path:
 # Documents a session can hold. "resume" state lives at the session root
 # (original layout, unchanged for backwards compat); "cover_letter" is an
 # optional sub-document slot with its own structure/placeholders/hazards;
-# "parsee" is the ParseeResume of a Parsee session (docs/PARSEE_RESUME.md).
+# "parsee" is the ParseeResume of a Parsee session.
 DOC_KINDS = ("resume", "cover_letter", "parsee")
 
 # Session types. "parsee" sessions hold a RecruiterResume (the root resume)

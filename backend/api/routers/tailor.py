@@ -606,7 +606,7 @@ def _page_fit_edit(
     additional_instructions: str,
     final_instructions: str,
 ) -> dict:
-    """Fit the page with as few edits as possible (see docs/PAGE_FITTING.md).
+    """Fit the page with as few edits as possible (page_fit_plan.py has the planner).
 
     1. Up to ``MAX_FIT_PASSES`` passes: measure the layout, plan the cheapest
        one-line edits that should recover the overflow (``plan_fit``), have

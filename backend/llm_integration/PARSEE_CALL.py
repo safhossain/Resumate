@@ -1,4 +1,4 @@
-"""ParseeResume follow-up call (Parsee sessions; docs/PARSEE_RESUME.md).
+"""ParseeResume follow-up call (Parsee sessions).
 
 A Parsee session tailors the RecruiterResume through the normal pipeline.
 The ParseeResume then takes the RecruiterResume's first-pass values for every

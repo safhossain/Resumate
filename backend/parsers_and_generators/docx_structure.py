@@ -29,7 +29,7 @@ regions hold text so the UI can say so.
 Lives in ``parsers_and_generators`` (not ``api``) because the format handler
 ``DOCXf`` uses it as well as the webapp.
 
-End goal (see docs/STATUS.md → table actions for the resume): this mapping is
+End goal (table actions for the resume, an open to-do): this mapping is
 the foundation for letting the LLM recommend row additions/removals that get
 applied back to the docx.
 """

@@ -1,8 +1,7 @@
 # Resumate backend
 
 Python core shared by the CLI and the webapp API. Start with the root
-[`README.md`](../README.md) (running it) and [`AGENTS.md`](../AGENTS.md)
-(repo map, invariants, traps).
+[`README.md`](../README.md) (running it) and [`AGENTS.md`](../AGENTS.md).
 
 ## Layout
 
@@ -40,4 +39,4 @@ Sensitive placeholders never reach the LLM; they are filled in locally at
 render time.
 
 Settings are indexed as knobs: `python scripts/knobs.py <word>` from the repo
-root. Multi-file changes are in [`docs/RECIPES.md`](../docs/RECIPES.md).
+root.

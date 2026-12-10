@@ -1,4 +1,4 @@
-"""Auto-place mirror placeholders in a ParseeResume (docs/PARSEE_RESUME.md).
+"""Auto-place mirror placeholders in a ParseeResume.
 
 One-off, approximate placement: each RecruiterResume placeholder is looked
 for in the ParseeResume's ``raw_text`` and, when found, becomes a ParseeResume

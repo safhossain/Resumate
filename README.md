@@ -96,7 +96,7 @@ In a DOCX cover-letter requirement table, a contiguous block of rows with one ta
 
 #### Two files for ATS autofill (ParseeResume sessions)
 
-Some ATSs, such as Workday's "Autofill with Resume", parse only the first file you upload. Tick **Two files (Recruiter + Parsee)** under the upload box and give two `.docx` files: the **RecruiterResume** people read, and the **ParseeResume** the parser reads (no page limit; it can hold extra sections, parser-friendly wording and more bullets). Each tailor run then makes both files. A ParseeResume placeholder with the same key name as a RecruiterResume one **mirrors** it: it takes the RecruiterResume's first tailored value (before page fitting), and a bullet the first pass removed is removed there too. Page fitting only trims words for space, so a bullet it shortened in the RecruiterResume keeps its fuller wording in the ParseeResume (same facts, more detail for the parser); a bullet a manual retry removes also stays there. Marking the same text in the ParseeResume suggests the matching key, and **Auto-place mirrors** (in the ParseeResume's Placeholders section) replaces all its placeholders with mirrors of the RecruiterResume's, placed approximately where similar text is found, for you to adjust. Tailor-type placeholders that exist only in the ParseeResume are written by one follow-up call that sees the rest of the ParseeResume as read-only, so the two files tell the same story. It may remove one of those bullets when it doesn't fit the posting (only a standalone bullet line, typed "* " bullets included, and never the last bullet of a job or project); the ParseeResume tab lists what it removed. Sensitive values are filled in locally and never sent. A mirror that is tailor in one file and sensitive in the other blocks Tailor. Manual retries change the RecruiterResume only. The Output panel's **ParseeResume** tab has its download, summary, diff and **Regenerate ParseeResume** (for example after the follow-up call failed). Cover letters use the RecruiterResume; Auto-Generate Cover Letter starts off in these sessions. Existing sessions cannot be converted. Design: [docs/PARSEE_RESUME.md](docs/PARSEE_RESUME.md).
+Some ATSs, such as Workday's "Autofill with Resume", parse only the first file you upload. Tick **Two files (Recruiter + Parsee)** under the upload box and give two `.docx` files: the **RecruiterResume** people read, and the **ParseeResume** the parser reads (no page limit; it can hold extra sections, parser-friendly wording and more bullets). Each tailor run then makes both files. A ParseeResume placeholder with the same key name as a RecruiterResume one **mirrors** it: it takes the RecruiterResume's first tailored value (before page fitting), and a bullet the first pass removed is removed there too. Page fitting only trims words for space, so a bullet it shortened in the RecruiterResume keeps its fuller wording in the ParseeResume (same facts, more detail for the parser); a bullet a manual retry removes also stays there. Marking the same text in the ParseeResume suggests the matching key, and **Auto-place mirrors** (in the ParseeResume's Placeholders section) replaces all its placeholders with mirrors of the RecruiterResume's, placed approximately where similar text is found, for you to adjust. Tailor-type placeholders that exist only in the ParseeResume are written by one follow-up call that sees the rest of the ParseeResume as read-only, so the two files tell the same story. It may remove one of those bullets when it doesn't fit the posting (only a standalone bullet line, typed "* " bullets included, and never the last bullet of a job or project); the ParseeResume tab lists what it removed. Sensitive values are filled in locally and never sent. A mirror that is tailor in one file and sensitive in the other blocks Tailor. Manual retries change the RecruiterResume only. The Output panel's **ParseeResume** tab has its download, summary, diff and **Regenerate ParseeResume** (for example after the follow-up call failed). Cover letters use the RecruiterResume; Auto-Generate Cover Letter starts off in these sessions. Existing sessions cannot be converted.
 
 Tailoring, page-limit retries and cover-letter generation run in the background, so you can keep editing placeholders while they work. While a run is going, its button turns into a red **Cancel** with the elapsed time. Cancelling frees the UI right away; the request already sent to the LLM still finishes (and is billed), but its result is thrown away. When that late reply arrives, a short popup next to the mute button says it was ignored. A run always uses your placeholders as they were when you clicked, so edits made meanwhile apply to the next run. If you reload the page or switch sessions mid-run, the run keeps going and the app picks it back up when you reopen that session.
 
@@ -195,8 +195,7 @@ python scripts/check_all.py
 The sandbox (`python scripts/sandbox.py seed`, then `api` + `ui`, or
 `tailor <session>`) runs the real app on made-up documents from `fixtures/` in
 `sandbox/data`, with a fake LLM or DeepSeek. Every run writes a trace of its
-LLM calls and page-fit passes (`python scripts/trace.py latest`). See
-[docs/TESTING.md](docs/TESTING.md).
+LLM calls and page-fit passes (`python scripts/trace.py latest`).
 
 The individual checks, with the project venv active and frontend dependencies
 installed:
@@ -222,16 +221,9 @@ API keys. The frontend persistence check requires Node 22+ for its test runner
 (the app still requires Node 18+). Run `npx vue-tsc -b` inside
 `frontend/resumate-webapp` for frontend type checking.
 
-See [the pipeline rework validation report](docs/llm-pipeline-rework-validation.md)
-for results and coverage limits.
-
 ## Documentation
 
-- [AGENTS.md](AGENTS.md): start here if you are an AI coding agent; invariants and traps.
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): LLM pipelines, API, sessions, runs, offset contract.
-- [docs/PAGE_FITTING.md](docs/PAGE_FITTING.md): page limits, page-fit retries, layout analysis.
-- [docs/UI.md](docs/UI.md): webapp panels and interactions.
-- [docs/PARSEE_RESUME.md](docs/PARSEE_RESUME.md): RecruiterResume + ParseeResume sessions.
-- [docs/STATUS.md](docs/STATUS.md): known issues, decisions, to-dos, CLI flags.
-- [docs/TESTING.md](docs/TESTING.md): checking a change end to end (sandbox, traces, fixtures).
-- [docs/KNOBS.md](docs/KNOBS.md) and [docs/RECIPES.md](docs/RECIPES.md): settings and multi-file changes.
+- [AGENTS.md](AGENTS.md): the short brief for AI coding agents.
+- `python scripts/knobs.py <word>`: where a setting lives and every copy to keep in sync.
+- `python scripts/check_all.py`: every check; its failure messages name the rule that broke.
+- [evals/agent-docs/](evals/agent-docs/): why the longer design docs were removed (an ablation eval).
