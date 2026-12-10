@@ -21,15 +21,15 @@ load_dotenv()
 # short-context / standard / peak cache-miss. Recheck the URL if prices drift.
 #
 # key                     in      out     docs
-# claude/opus-5           $5      $25     https://platform.claude.com/docs/en/about-claude/pricing
-# claude/sonnet-5         $2      $10     https://platform.claude.com/docs/en/about-claude/pricing
-# claude/haiku-4.5        $1      $5      https://platform.claude.com/docs/en/about-claude/pricing (legacy)
+# claude/opus-5.5         $4      $20     https://platform.claude.com/docs/en/models/opus-5-5/overview
+# claude/sonnet-5.5       $2      $10     https://platform.claude.com/docs/en/models/sonnet-5-5/overview
 # claude/haiku-5.5        $0.10   $0.50   https://platform.claude.com/docs/en/models/haiku-5-5/overview (<=100k)
-# openai/gpt-6-astra      $10     $50     https://developers.openai.com/api/docs/models
-# openai/gpt-5.6-terra    $2      $12     https://developers.openai.com/api/docs/models
-# openai/gpt-5.6-luna     $0.20   $1.20   https://developers.openai.com/api/docs/models
+# openai/gpt-6.2-astra    $8      $40     https://developers.openai.com/api/docs/models
+# openai/gpt-6.1-terra    $1      $5      https://developers.openai.com/api/docs/models
+# openai/gpt-6-luna       $0.10   $0.50   https://developers.openai.com/api/docs/models
 # gemini/gemini-4-carbon   $2      $10     https://ai.google.dev/gemini-api/docs/pricing  ($4/$20 from 2026-12-01)
 # gemini/gemini-4-argon    $2      $10     https://ai.google.dev/gemini-api/docs/pricing  ($4/$20 from 2026-12-01)
+# gemini/gemini-4-neon     $3      $15     https://aistudio.google.com/docs/whats-new-gemini-4-neon
 # gemini/gemini-4-hydrogen $1.50   $7.50   https://ai.google.dev/gemini-api/docs/pricing
 # deepseek/v4-pro         $1.32   $3.96   https://api-docs.deepseek.com/quick_start/pricing  (peak, cache miss)
 # deepseek/v4.1-flash     $0.30   $1.20   https://api-docs.deepseek.com/quick_start/pricing  (V4.1-Flash-1017, peak cache miss)
@@ -57,10 +57,8 @@ CLAUDE_MAX_TOKENS = 16_000
 
 # Effort for Claude models whose thinking is adaptive-and-on by default
 # (`"thinking": "adaptive"` below). Lower effort scales thinking down for this
-# one-shot JSON rewrite. We deliberately do NOT send thinking={type:"disabled"}:
-# Opus 5 rejects it above effort "high" and Anthropic warns that Opus 5 with
-# thinking off can leak internal tags into text. Haiku 5.5 supports adaptive
-# thinking, so it receives the same per-call effort configuration.
+# one-shot JSON rewrite. Opus 5.5, Sonnet 5.5 and Haiku 5.5 use adaptive
+# thinking by default, so the request only sets output_config.effort.
 # KNOB llm.claude.effort: fallback effort for adaptive-thinking Claude models when a call names none
 CLAUDE_ADAPTIVE_EFFORT = "low"
 
@@ -72,15 +70,15 @@ _CALL_EFFORT: ContextVar[Optional[str]] = ContextVar("resumate_call_effort", def
 
 # KNOB model.catalog: every selectable model: key, provider, model_id, pricing tier, Claude thinking flag
 MODELS: dict[str, dict] = {
-    "claude/opus-5":          {"provider": "claude",   "model_id": "claude-opus-5",            "tier": "high",   "thinking": "adaptive"},
-    "claude/sonnet-5":        {"provider": "claude",   "model_id": "claude-sonnet-5",          "tier": "medium", "thinking": "adaptive"},
-    "claude/haiku-4.5":       {"provider": "claude",   "model_id": "claude-haiku-4-5",         "tier": "light"},
+    "claude/opus-5.5":        {"provider": "claude",   "model_id": "claude-opus-5-5",          "tier": "high",   "thinking": "adaptive"},
+    "claude/sonnet-5.5":      {"provider": "claude",   "model_id": "claude-sonnet-5-5",        "tier": "medium", "thinking": "adaptive"},
     "claude/haiku-5.5":       {"provider": "claude",   "model_id": "claude-haiku-5-5",         "tier": "light",  "thinking": "adaptive"},
-    "openai/gpt-6-astra":     {"provider": "openai",   "model_id": "gpt-6-astra",              "tier": "high"},
-    "openai/gpt-5.6-terra":   {"provider": "openai",   "model_id": "gpt-5.6-terra",            "tier": "medium"},
-    "openai/gpt-5.6-luna":    {"provider": "openai",   "model_id": "gpt-5.6-luna",             "tier": "light"},
+    "openai/gpt-6.2-astra":   {"provider": "openai",   "model_id": "gpt-6.2-astra",            "tier": "high"},
+    "openai/gpt-6.1-terra":   {"provider": "openai",   "model_id": "gpt-6.1-terra",            "tier": "medium"},
+    "openai/gpt-6-luna":      {"provider": "openai",   "model_id": "gpt-6-luna",               "tier": "light"},
     "gemini/gemini-4-carbon":  {"provider": "gemini", "model_id": "gemini-4-carbon",   "tier": "high"},
     "gemini/gemini-4-argon":   {"provider": "gemini", "model_id": "gemini-4-argon",    "tier": "medium"},
+    "gemini/gemini-4-neon":    {"provider": "gemini", "model_id": "gemini-4-neon",     "tier": "medium"},
     "gemini/gemini-4-hydrogen":{"provider": "gemini", "model_id": "gemini-4-hydrogen", "tier": "light"},
     "deepseek/v4-pro":        {"provider": "deepseek", "model_id": "deepseek-v4-pro",          "tier": "high"},
     "deepseek/v4.1-flash":    {"provider": "deepseek", "model_id": "deepseek-flash",           "tier": "light"},
@@ -91,6 +89,12 @@ MODELS: dict[str, dict] = {
 
 # Keep old session and CLI choices usable without listing retired keys.
 _MODEL_KEY_ALIASES = {
+    "claude/opus-5": "claude/opus-5.5",
+    "claude/sonnet-5": "claude/sonnet-5.5",
+    "claude/haiku-4.5": "claude/haiku-5.5",
+    "openai/gpt-6-astra": "openai/gpt-6.2-astra",
+    "openai/gpt-5.6-terra": "openai/gpt-6.1-terra",
+    "openai/gpt-5.6-luna": "openai/gpt-6-luna",
     "gemini/gemini-3.1-pro": "gemini/gemini-4-carbon",
     "gemini/gemini-3.8-flash": "gemini/gemini-4-hydrogen",
     "deepseek/flash": "deepseek/v4.1-flash",
@@ -166,11 +170,8 @@ def _claude_kwargs(
 ) -> dict:
     """Build ``messages.create`` kwargs with per-model thinking/effort settings.
 
-    * Adaptive-thinking models (Opus 5 / Sonnet 5 / Haiku 5.5): thinking stays on (their
-      default) but effort is lowered to ``CLAUDE_ADAPTIVE_EFFORT`` so it does not
-      eat the output budget on a one-shot JSON rewrite.
-    * Haiku 4.5 used extended thinking only and rejected adaptive/effort keys.
-      Haiku 5.5 supports adaptive thinking and is marked accordingly in MODELS.
+    For adaptive-thinking models, use the call's effort or fall back to
+    ``CLAUDE_ADAPTIVE_EFFORT`` to leave room for text in the output budget.
     """
     kwargs: dict = {
         "model": model_id,
@@ -486,7 +487,7 @@ def ask(
     """Send *prompt* to *model* and return the plain-text response.
 
     Args:
-        model:  A key from MODELS, e.g. ``"claude/sonnet-5"``.
+        model:  A key from MODELS, e.g. ``"claude/sonnet-5.5"``.
         prompt: The user message to send.
         system: Optional system prompt / persona instruction.
         effort: Optional thinking effort ("low" | "medium" | "high") for
@@ -522,7 +523,7 @@ def ask_json(
     """Send *prompt* to *model* and return the response as a parsed dict.
 
     Args:
-        model:  A key from MODELS, e.g. ``"openai/gpt-5.6-terra"``.
+        model:  A key from MODELS, e.g. ``"openai/gpt-6.1-terra"``.
         prompt: The user message to send.
         schema: A JSON Schema dict describing the expected response shape.
         system: Optional system prompt / persona instruction.
@@ -561,7 +562,7 @@ class AIGateway:
     Usage::
 
         gw = AIGateway(
-            model="claude/sonnet-5",
+            model="claude/sonnet-5.5",
             system="You are a concise assistant.",
         )
         text = gw.ask("What is 2 + 2?")

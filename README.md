@@ -110,7 +110,7 @@ Terminal 2:
 
 The CLI shares the first-call and page-fit prompts and structural removal guards, but its orchestration has not yet adopted the full webapp rework. It still uses one `--model` for generation and retries and retains an informational pre-render for DOCX/TEX page limits; those baseline metrics are not sent to the first LLM call. The CLI's page-fit edits use the same edit plan, but the verify loop and undoing unneeded edits are webapp-only. Posting declutter, a separate retry-model flag, and keyword preservation/repair in the CLI retry loop remain deferred.
 
-Default (uses all default flags; LLM default is `claude/opus-5`)
+Default (uses all default flags, including `claude/opus-5.5`)
 > python -m backend.main
 
 Help:
@@ -118,21 +118,21 @@ Help:
 
 #### LLM models
 Keys live in `backend/llm_integration/AI_API/api_scripts/api_gateway.py` (`MODELS`).
-CLI `-m` / `--model` and the webapp both default to `claude/opus-5` (`DEFAULT_MODEL` in `LLM_CALL.py`).
+CLI `-m` / `--model` and the webapp both default to `claude/opus-5.5` (`DEFAULT_MODEL` in `LLM_CALL.py`).
 
 For adaptive-thinking Claude models, call-specific effort is medium for resume tailoring, high for cover-letter writing, and low for page-fit edits, declutter and repairs. Other providers currently ignore this effort override. The settings live in `EFFORT` in `LLM_CALL.py`.
 
 | Key | Provider | Role |
 |---|---|---|
-| `claude/opus-5` | Anthropic | flagship (**default**) |
-| `claude/sonnet-5` | Anthropic | medium |
-| `claude/haiku-4.5` | Anthropic | light (legacy) |
+| `claude/opus-5.5` | Anthropic | flagship (**default**) |
+| `claude/sonnet-5.5` | Anthropic | medium |
 | `claude/haiku-5.5` | Anthropic | light |
-| `openai/gpt-6-astra` | OpenAI | flagship |
-| `openai/gpt-5.6-terra` | OpenAI | medium |
-| `openai/gpt-5.6-luna` | OpenAI | light |
+| `openai/gpt-6.2-astra` | OpenAI | flagship |
+| `openai/gpt-6.1-terra` | OpenAI | medium |
+| `openai/gpt-6-luna` | OpenAI | light |
 | `gemini/gemini-4-carbon` | Gemini | flagship |
 | `gemini/gemini-4-argon` | Gemini | efficient reasoning |
+| `gemini/gemini-4-neon` | Gemini | medium (paid API tier) |
 | `gemini/gemini-4-hydrogen` | Gemini | light |
 | `deepseek/v4-pro` | DeepSeek | flagship |
 | `deepseek/v4.1-flash` | DeepSeek | light (V4.1 Flash 1017 via `deepseek-flash`) |
@@ -140,8 +140,10 @@ For adaptive-thinking Claude models, call-specific effort is medium for resume t
 | `xai/grok-4.3` | xAI | light |
 | `kimi/k2.6` | Moonshot / Kimi | light |
 
+Saved Opus 5, Sonnet 5 and Haiku 4.5 choices open as their 5.5 counterparts.
+Saved Astra, Terra and Luna choices open as the versions listed above.
 Saved Gemini 3.1 Pro choices open as Gemini 4 Carbon, and saved Gemini 3.8
-Flash choices open as Gemini 4 Hydrogen. The old CLI keys still work as
+Flash choices open as Gemini 4 Hydrogen. Previous CLI keys still work as
 aliases, including `deepseek/flash` for `deepseek/v4.1-flash`.
 
 #### Examples:
@@ -150,19 +152,19 @@ aliases, including `deepseek/flash` for `deepseek/v4.1-flash`.
 > python -m backend.main examples
 
 2. Choose model + posting
-> python -m backend.main -m claude/sonnet-5 -p posting_4.txt
+> python -m backend.main -m claude/sonnet-5.5 -p posting_4.txt
 
 3. High modification degree + faux skills
 > python -m backend.main -m deepseek/v4.1-flash -p posting_2.txt --moddeg high --faux
 
 4. Render as LaTeX/PDF
-> python -m backend.main -m claude/sonnet-5 -p posting_4.txt -f tex
+> python -m backend.main -m claude/sonnet-5.5 -p posting_4.txt -f tex
 
 5. Limit to 1 page (retries automatically if exceeded)
 > python -m backend.main -m deepseek/v4.1-flash -p posting_2.txt --pages 1
 
 6. 1-page limit, auto-confirm second retry without prompting
-> python -m backend.main -m claude/sonnet-5 -p posting_1.txt -f tex --pages 1 -y
+> python -m backend.main -m claude/sonnet-5.5 -p posting_1.txt -f tex --pages 1 -y
 
 7. Use a local Ollama model
 > python -m backend.main -m ollama/qwen2.5:14b -p posting_1.txt
@@ -171,7 +173,7 @@ aliases, including `deepseek/flash` for `deepseek/v4.1-flash`.
 #### Debugging
 
 1. Output just a raw LLM stream; no file writes
-> python -m backend.main -m claude/sonnet-5 -p posting_4.txt -o stream
+> python -m backend.main -m claude/sonnet-5.5 -p posting_4.txt -o stream
 
 2. Skip LLM: just render template with original placeholders
 > python -m backend.main -n -p posting_3.txt -f doc

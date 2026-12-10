@@ -5,7 +5,7 @@ How it works
 Each setting has ONE source-of-truth tag in code, on the line just above it:
 
     # KNOB model.default: default LLM for CLI, API fallbacks, webapp dropdown
-    DEFAULT_MODEL: str = "claude/opus-5"
+    DEFAULT_MODEL: str = "claude/opus-5.5"
 
 Copies that must change in lockstep carry a mirror tag:
 

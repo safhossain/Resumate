@@ -109,7 +109,7 @@ runs; the UI reports the run as lost.
 |---|---|---|
 | `-c` / `-n` | call | call the LLM, or render the original values only |
 | `-f` / `--format` | `doc` | `doc`, `tex`, `txt`, `pdf` (stub) |
-| `-m` / `--model` | `claude/opus-5` | any key in `MODELS`; also `ollama/<name>` |
+| `-m` / `--model` | `claude/opus-5.5` | any key in `MODELS`; also `ollama/<name>` |
 | `-o` / `--output` | `json` | `json` = full pipeline; `stream` = raw LLM text, no files |
 | `-p` / `--posting` | `posting_1.txt` | posting path; a bare name looks in `backend/postings_new/` |
 | `--moddeg` | `low` | `low`, `medium-low`, `medium`, `medium-high`, `high` |
