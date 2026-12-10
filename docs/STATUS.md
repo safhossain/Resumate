@@ -48,6 +48,13 @@ runs; the UI reports the run as lost.
   and global Workday normalization (the user writes parser wording into the
   template or uses another key name), one call for both files, converting
   existing sessions. See `docs/PARSEE_RESUME.md`.
+- **Mirrors keep the first-pass text (2026-12-10).** The first real run
+  showed 5 of 22 mirrored bullets longer in the ParseeResume than in the
+  RecruiterResume: page fitting trimmed them afterwards. Kept as designed
+  rather than mirroring the final text: page fitting only shortens, so the
+  files differ in length but never contradict, and the parser copy keeps the
+  fuller detail. A manual-retry removal also stays in the ParseeResume. See
+  `docs/PARSEE_RESUME.md`, "Why mirrors copy the first pass".
 - **The ParseeResume follow-up call may remove its own bullets (2026-12-09).**
   Parsee-only bullets can be irrelevant to a posting, and rewriting them
   toward it can stretch the truth. Only standalone Parsee-only bullet lines

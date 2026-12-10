@@ -27,15 +27,47 @@ The two must tell the same story: the same facts, not the same text or length.
 | Templates | Two separate DOCX files, both uploaded when the session is created. No converting existing sessions. |
 | Main call | The normal pipeline on RecruiterResume only. It never sees ParseeResume. |
 | MirrorPlaceholders | A Parsee key with the same name as a Recruiter key gets the Recruiter value. Matching is by key name only; nothing is stored. |
-| Mirror source | The Recruiter's **first-pass** values (after the first call, before page fitting). A bullet the first pass removed is removed in Parsee too. |
+| Mirror source | The Recruiter's **first-pass** values (after the first call, before page fitting). A bullet the first pass removed is removed in Parsee too. Confirmed after a real run (2026-12-10); see "Why mirrors copy the first pass" below. |
 | ParseePlaceholders | Parsee keys with no Recruiter match. Tailor-type ones are written by one follow-up call; everything else in the document is read-only for it. |
 | Removing Parsee-only bullets (2026-12-09) | The follow-up call may remove a Parsee-only tailor placeholder that is a standalone bullet line (only for no honest relevance to the posting, or pure repetition of a read-only bullet; rewriting is preferred). Every job or project keeps at least one bullet; mirrored and fixed bullets count. No count cap. Mirrors and non-bullet lines are never removed by it. |
 | Sensitive values | Filled locally at render (mirrored ones from the Recruiter's values, Parsee-only ones from their own). Never in any prompt. |
 | Rules / rewrites | None. Different wording means different text in the template, or a different key name. |
 | Type mismatch | A mirror that is tailor in one file and sensitive in the other blocks Tailor. |
-| Manual retries | Change RecruiterResume only. ParseeResume is built once per tailor run. |
+| Manual retries | Change RecruiterResume only. ParseeResume is built once per tailor run. A bullet a manual retry removes from the RecruiterResume stays in the ParseeResume. |
 | Follow-up failure | The Recruiter result is kept; ParseeResume is marked failed with a Regenerate button. |
 | Cover letter | Allowed, generated from RecruiterResume as today. Auto-generate is off by default in this session type. |
+
+### Why mirrors copy the first pass
+
+Everything the first tailoring call decides reaches the ParseeResume: which
+achievements lead, the posting's terms, reframing, and any bullet it removes.
+What does not reach it is the RecruiterResume's later page fitting, so a
+mirrored bullet that page fitting trimmed reads longer in the ParseeResume
+than in the RecruiterResume. In the first real run, 5 of 22 mirrored tailor
+bullets differed this way (for example "…and VPS servers for IP rotation."
+in the ParseeResume against "…and VPS servers." in the RecruiterResume); the
+other 17 were identical.
+
+This is kept on purpose (decided 2026-12-10, instead of mirroring the final
+RecruiterResume text):
+
+- Page fitting only shortens. Automatic passes may only cut words to lose a
+  line, never add claims or remove bullets, and key-word repair only restores
+  terms a trim lost. So the RecruiterResume's final text is always a trimmed
+  version of the first pass: the two files can differ in length, never
+  contradict each other.
+- The trims serve the RecruiterResume's page limit, not relevance. The
+  ParseeResume has no page limit, so it keeps the fuller wording and its
+  details and key words for the parser.
+- A reader who sees both (Workday's autofilled fields next to the attached
+  PDF) sees the same bullet once short and once long.
+- Mirroring the final text would mean re-rendering the ParseeResume on every
+  manual retry only to drop detail.
+
+Consequences to expect: a page-fit-trimmed bullet is longer in the
+ParseeResume, and a bullet removed by a **manual** retry (at most one per
+retry, for space) stays in the ParseeResume. Only first-pass removals carry
+over.
 
 ## Data model (`session.json`)
 

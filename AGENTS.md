@@ -181,7 +181,9 @@ for recorded results and coverage limits.
   In a ParseeResume session the first call sees only the RecruiterResume;
   `PARSEE_FILL` sees the ParseeResume with sensitive spans as `[KEY]`
   markers (plus `redact` backstops and a scrubbed ACC), and sensitive values
-  (mirrored or its own) are filled in locally at render. `PARSEE_FILL` may
+  (mirrored or its own) are filled in locally at render. Mirrors copy the
+  RecruiterResume's first-pass values, never page-fit or retry values (by
+  decision: the ParseeResume keeps the fuller text). `PARSEE_FILL` may
   remove only Parsee-only standalone bullets (`build_removal_policy` on the
   ParseeResume template, then `guard_removals`: one bullet per entry);
   mirrors are never edited or removed by it.

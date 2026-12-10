@@ -5,6 +5,10 @@ analysis behind it works. Applies to `docx` and `tex` with an LLM call. DOCX
 needs LibreOffice for PDF measurement; TeX uses the pdflatex output; both are
 read with PyMuPDF. TXT has no page processing.
 
+In a ParseeResume session, page fitting changes the RecruiterResume only.
+The ParseeResume's mirrors keep the first-pass text, so page-fit trims and
+manual-retry removals don't reach it (`docs/PARSEE_RESUME.md`).
+
 A page target is a goal, not permission to empty an experience entry or to
 discard several bullets at once. The policy below replaced an earlier version
 that turned last-page line counts into deletion quotas and removed too much.

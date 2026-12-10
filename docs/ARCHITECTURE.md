@@ -301,7 +301,9 @@ Full design and decisions: `docs/PARSEE_RESUME.md`. In short:
   ParseeResume). The first `CALL` sees only the RecruiterResume.
 - After the first call, `ParseeJob` takes the **first-pass** values for
   mirrored tailor keys (the removal sentinel included, so a first-pass
-  removal is removed in the ParseeResume too) and starts `PARSEE_FILL` on a
+  removal is removed in the ParseeResume too; page-fit trims and manual-retry
+  removals are not mirrored, so a trimmed bullet reads longer there, by
+  decision: see `docs/PARSEE_RESUME.md`, "Why mirrors copy the first pass") and starts `PARSEE_FILL` on a
   helper thread for Parsee-only tailor keys while page fitting runs. That call
   gets the ParseeResume text with mirrored values filled in, sensitive spans
   as `[KEY]` markers and its own keys as tokens, the Recruiter values not

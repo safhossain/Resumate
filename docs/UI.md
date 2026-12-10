@@ -113,7 +113,9 @@ empty start view the minimized pane shows a small floating tab instead.
   their place sit in a red **Needs re-marking** tray above the list (key, old
   text, discard button). Their keys stay reserved while they wait.
 - ParseeResume rows (Parsee session, Parsee tab): a teal **mirrors** badge
-  (same key as a RecruiterResume placeholder: takes its first-pass value), a
+  (same key as a RecruiterResume placeholder: takes its first-pass value, so
+  a bullet that page fitting later trimmed in the RecruiterResume reads
+  longer in the ParseeResume), a
   violet **Parsee-only** badge (written by the follow-up call when tailor), or
   a red **type mismatch** badge and ring (same key, other type: Tailor is
   disabled with the reason). An amber **text differs** tag means the mirror's
@@ -240,7 +242,8 @@ empty start view the minimized pane shows a small floating tab instead.
   preview. A failed
   ParseeResume shows a red **failed** tag on the tab and its error in the
   pane; the RecruiterResume output is unaffected. Manual retries keep the
-  ParseeResume as is.
+  ParseeResume as is, including a bullet the retry removed from the
+  RecruiterResume.
 - Completion sounds: iPhone sound for a resume output, Samsung sound for a
   letter. The mute choice is page state (unmuted on reload).
 
