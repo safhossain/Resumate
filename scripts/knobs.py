@@ -230,6 +230,14 @@ def cmd_show(knob: Knob, sections: dict[str, str]) -> int:
     return 0
 
 
+def _gitignored(rel: str) -> bool:
+    import subprocess
+    try:
+        return subprocess.run(["git", "check-ignore", "-q", "--no-index", rel], cwd=ROOT).returncode == 0
+    except OSError:
+        return False
+
+
 def cmd_check(knobs: dict[str, Knob], sections: dict[str, str]) -> int:
     problems: list[str] = []
     for k in knobs.values():
@@ -251,7 +259,8 @@ def cmd_check(knobs: dict[str, Knob], sections: dict[str, str]) -> int:
             continue
         for n, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), 1):
             for m in DOC_PATH_RE.finditer(line):
-                if not (ROOT / m.group(1)).exists():
+                # Gitignored paths (personal data folders) exist only on some machines.
+                if not (ROOT / m.group(1)).exists() and not _gitignored(m.group(1)):
                     rel = doc.relative_to(ROOT).as_posix()
                     problems.append(f"{rel}:{n}: path does not exist: {m.group(1)}")
     if problems:
