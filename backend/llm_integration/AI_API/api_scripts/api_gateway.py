@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json
 import os
+import re
 from contextvars import ContextVar
 from typing import Optional
 from dotenv import load_dotenv
@@ -554,6 +555,43 @@ def _check_allowed(provider: str) -> None:
         )
 
 
+_UNFILLED_SLOT = re.compile(r"@@[A-Z][A-Z0-9_]*@@")
+
+
+def assert_strict_schema(schema: dict, path: str = "$") -> None:
+    """Raise ValueError unless every object level lists all its properties in
+    ``required`` and sets ``additionalProperties: false`` (strict structured
+    output on OpenAI/xAI; the other providers get the same shape)."""
+    if not isinstance(schema, dict):
+        return
+    props = schema.get("properties")
+    if schema.get("type") == "object" or props is not None:
+        props = props or {}
+        if schema.get("additionalProperties") is not False:
+            raise ValueError(f"LLM schema {path}: object needs additionalProperties: false")
+        missing = sorted(set(props) - set(schema.get("required") or []))
+        if missing:
+            raise ValueError(f"LLM schema {path}: properties not in required: {missing}")
+        for key, sub in props.items():
+            assert_strict_schema(sub, f"{path}.{key}")
+    if "items" in schema:
+        assert_strict_schema(schema["items"], f"{path}[]")
+    for combo in ("anyOf", "oneOf", "allOf"):
+        for i, sub in enumerate(schema.get(combo) or []):
+            assert_strict_schema(sub, f"{path}.{combo}[{i}]")
+    for name, sub in (schema.get("$defs") or {}).items():
+        assert_strict_schema(sub, f"{path}.$defs.{name}")
+
+
+def _check_request(schema: Optional[dict], system: Optional[str]) -> None:
+    """Contract checks on every call, in every mode, so tests catch them."""
+    if schema is not None:
+        assert_strict_schema(schema)
+    slot = _UNFILLED_SLOT.search(system or "")
+    if slot:
+        raise ValueError(f"System prompt still contains the slot {slot.group(0)}; fill it with .replace()")
+
+
 def _call(model: str, prompt: str, schema: Optional[dict], system: Optional[str],
           effort: Optional[str]):
     """Route one call (real, fake or replay) and record it in the run trace."""
@@ -561,6 +599,7 @@ def _call(model: str, prompt: str, schema: Optional[dict], system: Optional[str]
 
     from backend import run_trace
 
+    _check_request(schema, system)
     provider, model_id = _resolve(model)
     mode = _llm_mode()
     trace = run_trace.current()

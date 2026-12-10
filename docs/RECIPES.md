@@ -100,9 +100,6 @@ orchestration are deferred, so a webapp change does not imply CLI parity.
 6. Verify with a real call (needs venv + key):
    `python -m backend.test_all_models --models <key> --formats tex`.
 
-Do not touch `api_scripts/claude.py`, `openai_models.py`, `gemini.py`,
-`deepseek.py` or `xai.py`. They are unused standalone scripts.
-
 ## Add an LLM provider
 
 1. `api_gateway.py`: write `_<name>_ask(model_id, prompt, system) -> str` and

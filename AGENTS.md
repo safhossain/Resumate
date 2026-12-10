@@ -299,10 +299,6 @@ for recorded results and coverage limits.
 
 ## Traps
 
-- `backend/llm_integration/AI_API/api_scripts/claude.py`, `openai_models.py`,
-  `gemini.py`, `deepseek.py`, `xai.py` are old standalone scripts with their
-  own `MODELS` dicts. Nothing imports them. The real registry is `MODELS` in
-  `api_gateway.py`.
 - `CALL_RETRY*` still expose the CLI's payload-shaped interface through
   `_retry_from_payload` to `RETRY`; `backend/pipeline.py` picks the right
   wrapper per format. The webapp calls `RETRY` directly.

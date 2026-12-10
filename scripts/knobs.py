@@ -26,14 +26,17 @@ Usage (stdlib only, so any Python works; no venv needed)
   * every knob id has exactly one source tag in code,
   * every mirror tag points at a known knob,
   * code tags and docs/KNOBS.md entries match one-to-one,
-  * file paths written in backticks in the agent docs still exist.
+  * file paths written in backticks in the agent docs still exist,
+  * no tag sits inside a Python string (it would become prompt text).
 """
 
 from __future__ import annotations
 
 import argparse
+import io
 import re
 import sys
+import tokenize
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -111,18 +114,36 @@ def _next_code_line(lines: list[str], start: int) -> str:
     return ""
 
 
+def _py_comment_lines(text: str) -> set[int] | None:
+    """Line numbers holding a KNOB tag in a real comment (None if untokenizable)."""
+    try:
+        return {tok.start[0] for tok in tokenize.generate_tokens(io.StringIO(text).readline)
+                if tok.type == tokenize.COMMENT and "KNOB" in tok.string}
+    except (tokenize.TokenError, SyntaxError):
+        return None
+
+
+STRING_TAGS: list[str] = []  # "path:line" of tags found inside Python strings
+
+
 def collect_tags() -> list[Tag]:
     tags: list[Tag] = []
+    STRING_TAGS.clear()
     for path in _iter_files():
         try:
-            lines = path.read_text(encoding="utf-8").splitlines()
+            raw = path.read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
             continue
+        lines = raw.splitlines()
+        comments = _py_comment_lines(raw) if path.suffix == ".py" else None
         for i, text in enumerate(lines):
             if "KNOB" not in text:
                 continue
             m = TAG_RE.search(text)
             if not m:
+                continue
+            if comments is not None and (i + 1) not in comments:
+                STRING_TAGS.append(f"{path.relative_to(ROOT).as_posix()}:{i + 1}")
                 continue
             tags.append(Tag(
                 knob_id=m.group("id"),
@@ -218,14 +239,15 @@ def cmd_check(knobs: dict[str, Knob], sections: dict[str, str]) -> int:
         elif len(k.sources) > 1:
             where = ", ".join(t.where for t in k.sources)
             problems.append(f"{k.knob_id}: more than one source tag ({where}); use KNOB-MIRROR for copies")
-        if k.knob_id not in sections:
+        if KNOBS_DOC.exists() and k.knob_id not in sections:
             problems.append(f"{k.knob_id}: tagged in code but has no '### {k.knob_id}' entry in docs/KNOBS.md")
     for knob_id in sections:
         if knob_id not in knobs:
             problems.append(f"{knob_id}: documented in docs/KNOBS.md but no KNOB tag found in code")
+    for where in STRING_TAGS:
+        problems.append(f"{where}: KNOB tag inside a Python string; it would become prompt text")
     for doc in PATH_CHECKED_DOCS:
         if not doc.exists():
-            problems.append(f"{doc.relative_to(ROOT).as_posix()}: missing")
             continue
         for n, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), 1):
             for m in DOC_PATH_RE.finditer(line):

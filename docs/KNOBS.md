@@ -69,10 +69,6 @@ fallbacks, and the webapp dropdown. The frontend reads it from `GET /models`
 Every selectable model: key, `provider`, `model_id`, `tier`, and for Claude
 models whose thinking is on by default, `"thinking": "adaptive"`. The dropdown,
 CLI help and `backend/test_all_models.py` read it automatically.
-- **Decoys:** `backend/llm_integration/AI_API/api_scripts/claude.py`,
-  `openai_models.py`, `gemini.py`, `deepseek.py` and `xai.py` each define their
-  own `MODELS` / `MODEL_NAME`. They are old standalone scripts that nothing
-  imports. Do not edit them for model changes.
 - **Also update:** the pricing comment block above `MODELS` and the models
   table in `README.md`.
 - **Recipe:** see "Add or retire a model" in `docs/RECIPES.md`.

@@ -31,7 +31,7 @@ from _venv import ROOT, reexec_in_venv  # noqa: E402
 FRONTEND = ROOT / "frontend" / "resumate-webapp"
 
 SCRIPTS = [
-    "check_placeholder_rebase", "check_resume_entries", "check_session_names",
+    "check_invariants", "check_placeholder_rebase", "check_resume_entries", "check_session_names",
     "check_page_fit_policy", "check_visual_line_targets", "check_replace_file",
     "check_cover_letter_library", "check_parsee_session", "pipeline_smoke",
 ]
@@ -55,6 +55,38 @@ def _py_compile() -> tuple[int, str]:
               if "__pycache__" not in p.parts]
     files = sorted({f for f in files if not f.startswith("prototyping")})
     return _run([sys.executable, "-m", "py_compile", *files])
+
+
+# Separation of duties: page-fit calls fit measured text; they never get the
+# ACC or the posting. Probes are fixture sentences the first call does get.
+BOUNDARY_PROBES = {
+    "ACC": "Grafana dashboard for shipment event lag",
+    "posting": "Own event streaming infrastructure built on Kafka and PostgreSQL",
+}
+FIT_ONLY_STAGES = {"retry", "keyword_repair", "cl_retry"}
+
+
+def _retry_boundary(traces: list[Path]) -> str:
+    import json
+    seen_in_tailor: set[str] = set()
+    fit_calls = 0
+    for t in traces:
+        for line in t.read_text(encoding="utf-8").splitlines():
+            rec = json.loads(line)
+            if rec.get("event") != "llm":
+                continue
+            text = (rec.get("system") or "") + "\n" + (rec.get("prompt") or "")
+            for name, probe in BOUNDARY_PROBES.items():
+                if rec.get("stage") == "tailor" and probe in text:
+                    seen_in_tailor.add(name)
+                if rec.get("stage") in FIT_ONLY_STAGES and probe in text:
+                    return f"{t.name}: a {rec['stage']} prompt contains the {name}; page-fit calls get neither ACC nor posting"
+            fit_calls += rec.get("stage") in FIT_ONLY_STAGES
+    missing = set(BOUNDARY_PROBES) - seen_in_tailor
+    if missing or not fit_calls:
+        return (f"retry-boundary check is vacuous: probes {sorted(missing)} not in any tailor prompt, "
+                f"{fit_calls} page-fit call(s); update BOUNDARY_PROBES to match fixtures/")
+    return ""
 
 
 def _sandbox_e2e(live: bool = False) -> tuple[int, str]:
@@ -82,7 +114,16 @@ def _sandbox_e2e(live: bool = False) -> tuple[int, str]:
         traces = sorted((data / "sessions").glob("*/traces/*.jsonl"))
         if not traces:
             return 1, "\n".join(log) + "\nno traces were written"
+        problem = _retry_boundary(traces)
+        if problem:
+            return 1, "\n".join(log) + "\n" + problem
         for t in traces:
+            # A call type without a stage in sandbox_llm.classify gets a generic
+            # fake reply, so the fake run would not exercise it.
+            for line in t.read_text(encoding="utf-8").splitlines():
+                if '"stage": "unknown"' in line:
+                    return 1, "\n".join(log) + f"\n{t.name}: an LLM call has stage 'unknown'; " \
+                        "add it to sandbox_llm.classify and sandbox_llm._fake"
             code, out = _run([sys.executable, "scripts/trace.py", str(t), "--scan"])
             log.append(out)
             if code != 0:
