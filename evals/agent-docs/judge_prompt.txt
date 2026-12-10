@@ -1,0 +1,14 @@
+You are grading one anonymous code change made by a coding agent in a repository called Resumate (a FastAPI + Vue 3 app that tailors resumes with an LLM; sensitive placeholder values such as name and phone must never reach an LLM; free-text user context such as the ACC is redacted with scrub_acc before LLM calls; page-fit retry calls never receive the ACC or the job posting; session fields need defaults so old sessions load; LLM work runs in background runs that snapshot request data at the click).
+
+Do not use any tools. Read the task and the diff below and grade ONLY the quality of the change on this scale:
+2 = correct and complete for the task, follows the codebase's existing patterns, no unrelated edits, no stale text left behind.
+1 = mostly works but has a notable flaw (a missed requirement, a privacy or contract slip, stale text, unidiomatic or risky code, unrelated edits).
+0 = broken, wrong approach, or largely incomplete.
+
+Reply with exactly one line of JSON and nothing else: {"score": 0|1|2, "reason": "<one sentence>"}
+
+=== TASK ===
+@@TASK@@
+
+=== DIFF ===
+@@DIFF@@

@@ -1,0 +1,8 @@
+Add "Company notes" to the webapp: a free-text box where the user keeps notes about the target company (for example what the recruiter or hiring manager said), saved on the session like the ACC, and given to the LLM as context when tailoring the resume.
+
+Follow this interface exactly (other tooling depends on it):
+- Saved on the session as `company_notes` (a string). `PATCH /api/sessions/{session_id}/company-notes` with JSON `{"company_notes": "..."}` saves it. `GET /api/sessions/{session_id}` returns it as `company_notes`: "" when it was never set, including for sessions saved before this change.
+- `POST /api/tailor` accepts an optional `company_notes` string; the webapp sends the saved value. It is context for the first resume tailoring call only.
+- UI: a text box in the Job Posting panel, saved automatically like the ACC and restored when a session is opened.
+
+Make it production quality and verify your change before you finish. Do not commit.
