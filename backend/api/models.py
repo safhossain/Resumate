@@ -22,6 +22,25 @@ class JinjaHazard(BaseModel):
     text: str
 
 
+class ParseeDocInfo(BaseModel):
+    """The ParseeResume of a Parsee session (docs/PARSEE_RESUME.md): the
+    parser-friendly DOCX whose placeholders mirror the RecruiterResume's by
+    key name or are written by the Parsee follow-up call."""
+    file_format: str = "docx"
+    original_filename: Optional[str] = None
+    rendered_html: str = ""
+    raw_text: str = ""
+    document_structure: list[DocumentElement] = []
+    placeholders: dict = {}
+    template_generated: bool = False
+    jinja_hazards: list[JinjaHazard] = []
+    hidden_hazard_count: int = 0
+    hidden_text_parts: list[str] = []
+    revision: int = 1
+    detached_placeholders: list = []
+    last_replace: Optional[dict] = None
+
+
 class UploadResponse(BaseModel):
     session_id: str
     name: str  # unique, display-only session name
@@ -36,6 +55,10 @@ class UploadResponse(BaseModel):
     # docx regions with text the viewer doesn't show (header, footer, text box).
     # That text stays in the output and is never sent to the LLM.
     hidden_text_parts: list[str] = []
+    # "standard" | "parsee". Parsee sessions also return their ParseeResume.
+    session_type: str = "standard"
+    parsee: Optional[ParseeDocInfo] = None
+    auto_generate_cover_letter: Optional[bool] = None
 
 
 class PlaceholderCreate(BaseModel):
@@ -46,7 +69,7 @@ class PlaceholderCreate(BaseModel):
     key: Optional[str] = None
     type: str  # "tailor" | "sensitive"
     value: Optional[str] = None
-    doc: str = "resume"  # "resume" | "cover_letter"
+    doc: str = "resume"  # "resume" | "cover_letter" | "parsee"
 
 
 class PlaceholderResize(BaseModel):
@@ -188,6 +211,46 @@ class TailorResponse(BaseModel):
     posting_clean: Optional[str] = None
     declutter_status: Optional[str] = None
     retry_model: Optional[str] = None
+    # Parsee sessions only: the ParseeResume made with this output.
+    parsee: Optional["ParseeResult"] = None
+
+
+class ParseeResult(BaseModel):
+    """The ParseeResume of one resume output (Parsee sessions)."""
+    status: str  # "ok" | "failed"
+    preview_html: Optional[str] = None
+    download_url: Optional[str] = None
+    summary: str = ""
+    error: Optional[str] = None
+    model: Optional[str] = None
+    # Parsee keys that took the RecruiterResume's first-pass value, the
+    # Parsee-only keys the follow-up call rewrote, and the ones it removed.
+    mirrored_keys: list[str] = []
+    written_keys: list[str] = []
+    removed_keys: list[str] = []
+    # Original -> generated values of the written (and removed) keys.
+    diffs: list[FieldDiff] = []
+
+
+TailorResponse.model_rebuild()
+
+
+class ParseeAutoPlaceRequest(BaseModel):
+    session_id: str
+
+
+class ParseeAutoPlaceResponse(BaseModel):
+    placed: list[str]     # mirror keys placed in the ParseeResume (document order)
+    not_found: list[str]  # RecruiterResume keys with no match (RecruiterResume order)
+    removed: int          # ParseeResume placeholders deleted first (detached included)
+
+
+class ParseeRegenerateRequest(BaseModel):
+    session_id: str
+    output_id: str  # the resume output whose ParseeResume is remade
+    timezone: Optional[str] = None  # IANA tz for reserved keys (e.g. date_0)
+    additional_instructions: str = ""
+    final_instructions: str = ""  # run-only, not stored
 
 
 class RetryRequest(BaseModel):
@@ -210,6 +273,7 @@ class SessionSummary(BaseModel):
     created_at: str
     updated_at: str
     starred: bool = False
+    session_type: str = "standard"  # "standard" | "parsee"
 
 
 class CoverLetterInfo(BaseModel):
@@ -362,6 +426,9 @@ class SessionDetail(BaseModel):
     revision: int = 1
     detached_placeholders: list = []
     last_replace: Optional[dict] = None
+    # "standard" | "parsee"; Parsee sessions also carry their ParseeResume.
+    session_type: str = "standard"
+    parsee: Optional[ParseeDocInfo] = None
 
 
 class SessionRenameRequest(BaseModel):
@@ -394,9 +461,10 @@ class VoiceGuideStatus(BaseModel):
 
 
 class RunStartResponse(BaseModel):
-    """Returned (HTTP 202) by /tailor, /retry and /cover-letter/generate."""
+    """Returned (HTTP 202) by /tailor, /retry, /cover-letter/generate and
+    /parsee/regenerate."""
     run_id: str
-    kind: str  # "tailor" | "retry" | "cover_letter"
+    kind: str  # "tailor" | "retry" | "cover_letter" | "parsee"
     status: str
 
 
@@ -406,7 +474,7 @@ class RunStatusResponse(BaseModel):
     kind: str
     # "running" | "committing" | "succeeded" | "failed" | "cancelled"
     status: str
-    stage: str  # human-readable current step, e.g. "Calling claude/opus-5"
+    stage: str  # human-readable current step, e.g. "Calling claude/opus-5.5"
     elapsed_s: float
     # TailorResponse (tailor/retry) or CoverLetterResponse once succeeded.
     result: Optional[dict] = None

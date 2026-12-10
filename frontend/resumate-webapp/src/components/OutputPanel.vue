@@ -6,7 +6,7 @@ import type { ChangeLogEntry, StageDownload, StageDiff, FieldDiff } from '../api
 
 const pipeline = usePipelineStore()
 const session = useSessionStore()
-const activeTab = ref<'output' | 'changes' | 'diff' | 'cover'>('output')
+const activeTab = ref<'output' | 'changes' | 'diff' | 'parsee' | 'cover'>('output')
 
 /* ── resizable panel ──────────────────────────────────────────────── */
 // KNOB ui.output_panel.size: Output panel min height, space kept above it, default height
@@ -237,6 +237,30 @@ const clDiff = computed<StageDiff | null>(() => {
   return diffs.length ? diffs[diffs.length - 1] : null
 })
 
+/* ── ParseeResume (Parsee sessions) ────────────────────────────────── */
+const parseeOut = computed(() => pipeline.latestOutput?.parsee ?? null)
+const showParseeTab = computed(() => session.isParseeSession && !!parseeOut.value)
+
+// An output from a session switched to/from Parsee must not keep the tab.
+watch(showParseeTab, (shown) => {
+  if (!shown && activeTab.value === 'parsee') activeTab.value = 'output'
+})
+
+const parseeButtonLabel = computed(() => {
+  if (pipeline.isRegeneratingParsee) {
+    return `Cancel (${pipeline.activeRun?.stage ?? 'running'}… ${pipeline.runElapsed})`
+  }
+  return 'Regenerate ParseeResume'
+})
+
+async function onParseeButton() {
+  if (pipeline.isRegeneratingParsee) {
+    await pipeline.cancelRun()
+    return
+  }
+  await pipeline.regenerateParsee()
+}
+
 // Manual resume retry is blocked while another run is in flight; while the
 // retry itself runs, the button cancels it.
 const retryBlocked = computed(() => pipeline.isRunning && !pipeline.isRetrying)
@@ -298,6 +322,21 @@ function onRetryButton() {
             @click="activeTab = 'diff'"
           >
             Diff
+          </button>
+          <button
+            v-if="showParseeTab"
+            class="text-xs font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded transition-colors flex items-center gap-1"
+            :class="activeTab === 'parsee'
+              ? 'bg-violet-800/60 text-violet-200'
+              : 'text-violet-500 hover:text-violet-300'"
+            @click="activeTab = 'parsee'"
+          >
+            ParseeResume
+            <span
+              v-if="parseeOut?.status === 'failed'"
+              class="px-1 py-0 rounded bg-red-900/50 text-red-300 text-[9px] font-semibold normal-case"
+              title="The ParseeResume could not be made for this output; open the tab to regenerate it"
+            >failed</span>
           </button>
           <button
             class="text-xs font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded transition-colors flex items-center gap-1"
@@ -423,6 +462,95 @@ function onRetryButton() {
       class="p-5 prose prose-invert prose-sm max-w-none"
       v-html="pipeline.latestOutput.preview_html"
     />
+
+    <!-- ParseeResume -->
+    <div v-else-if="activeTab === 'parsee' && parseeOut" class="p-5 space-y-3">
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          class="px-3 py-1 rounded text-xs font-medium transition-colors disabled:opacity-50"
+          :class="pipeline.isRegeneratingParsee
+            ? 'bg-red-600/30 text-red-300 hover:bg-red-600/50'
+            : parseeOut.status === 'failed'
+              ? 'bg-violet-600/40 text-violet-100 hover:bg-violet-600/60'
+              : 'bg-violet-600/20 text-violet-300 hover:bg-violet-600/40'"
+          :disabled="pipeline.isRunning && !pipeline.isRegeneratingParsee"
+          :title="pipeline.isRegeneratingParsee
+            ? 'Cancel (credits already spent are not refunded)'
+            : pipeline.isRunning
+              ? 'Blocked while another run is in progress'
+              : 'Remake the ParseeResume of this output from the same first-pass RecruiterResume values'"
+          @click="onParseeButton"
+        >{{ parseeButtonLabel }}</button>
+        <a
+          v-if="parseeOut.download_url"
+          :href="parseeOut.download_url"
+          download
+          class="px-3 py-1 rounded text-xs font-medium bg-violet-600/20 text-violet-300 hover:bg-violet-600/40 transition-colors"
+        >Download .docx</a>
+        <span v-if="parseeOut.model" class="text-[10px] text-gray-500">written by {{ parseeOut.model }}</span>
+      </div>
+
+      <div
+        v-if="parseeOut.status === 'failed'"
+        class="rounded border border-red-800/70 bg-red-950/50 p-3 text-xs text-red-200 whitespace-pre-wrap"
+      >
+        <p class="mb-1 font-semibold text-red-300">ParseeResume failed</p>
+        {{ parseeOut.error || 'Unknown error.' }}
+        <p class="mt-1 text-red-300/80">The RecruiterResume is unaffected. Regenerate to try again.</p>
+      </div>
+
+      <p v-if="parseeOut.summary" class="text-xs text-gray-300 leading-relaxed">{{ parseeOut.summary }}</p>
+
+      <div class="text-[11px] text-gray-400 space-y-1">
+        <p>
+          <span class="font-semibold text-teal-300">Mirrored</span>
+          ({{ parseeOut.mirrored_keys.length }}, first-pass RecruiterResume values):
+          <span class="font-mono text-gray-500">{{ parseeOut.mirrored_keys.join(', ') || 'none' }}</span>
+        </p>
+        <p>
+          <span class="font-semibold text-violet-300">Written for the ParseeResume</span>
+          ({{ parseeOut.written_keys.length }}):
+          <span class="font-mono text-gray-500">{{ parseeOut.written_keys.join(', ') || 'none' }}</span>
+        </p>
+        <p v-if="parseeOut.removed_keys?.length">
+          <span class="font-semibold text-red-300">Removed for this posting</span>
+          ({{ parseeOut.removed_keys.length }}):
+          <span class="font-mono text-gray-500">{{ parseeOut.removed_keys.join(', ') }}</span>
+        </p>
+      </div>
+
+      <div v-if="parseeOut.diffs.length" class="space-y-2">
+        <div
+          v-for="d in parseeOut.diffs"
+          :key="d.key"
+          class="rounded border border-gray-800 bg-gray-950/60 text-[11px] font-mono"
+        >
+          <p class="px-2 py-1 border-b border-gray-800 text-violet-300">
+            {{ d.key }}
+            <span
+              v-if="d.change_type === 'removed'"
+              class="ml-1 rounded bg-red-900/50 px-1 text-[9px] font-semibold text-red-300 font-sans"
+            >removed</span>
+          </p>
+          <p
+            v-for="(line, i) in valueLines(d.old)"
+            :key="'o' + i"
+            class="px-2 bg-red-950/40 text-red-300 whitespace-pre-wrap"
+          >- {{ line }}</p>
+          <p
+            v-for="(line, i) in valueLines(d.new)"
+            :key="'n' + i"
+            class="px-2 bg-green-950/40 text-green-300 whitespace-pre-wrap"
+          >+ {{ line }}</p>
+        </div>
+      </div>
+
+      <div
+        v-if="parseeOut.preview_html"
+        class="prose prose-invert prose-sm max-w-none border-t border-gray-800 pt-3"
+        v-html="parseeOut.preview_html"
+      />
+    </div>
 
     <!-- Cover Letter -->
     <div v-else-if="activeTab === 'cover' && clOutput" class="p-5 space-y-3">

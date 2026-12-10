@@ -41,15 +41,15 @@ right area, and run `--check`. If you remove or rename one, do both sides.
 | Area | Knobs |
 |---|---|
 | LLM and models | model.default, model.catalog, model.tiers, llm.providers, llm.claude.max_tokens, llm.claude.effort, llm.deepseek.max_tokens, llm.deepseek.json_attempts, env.file |
-| Prompts | prompt.resume.system, prompt.resume.page, prompt.resume.retry, prompt.resume.tex, prompt.user_instructions, prompt.moddeg_guide, prompt.cover_letter |
+| Prompts | prompt.resume.system, prompt.resume.page, prompt.resume.retry, prompt.resume.tex, prompt.user_instructions, prompt.moddeg_guide, prompt.cover_letter, prompt.parsee.system |
 | Rewrite controls | moddeg.levels, moddeg.default, faux.default |
 | Page limit and retries | pages.default, fit.max_passes, fit.max_prune_renders, fit.buffer_lines, fit.cut_margin_chars, fit.cheap_cost_per_pt, retry.cover_letter.max |
 | Background runs | runs.max_live, ui.run_poll, ui.ignored_reply_notice |
 | Layout analysis (MBP) | mbp.tiers, mbp.bullet_overhead, mbp.y_tolerance, mbp.line_gap_factor, mbp.match_threshold, mbp.skip_keys |
 | Rendering toolchain | render.libreoffice_timeout, render.pdflatex |
 | Templates and formats | template.cli, delimiters, sentinel.remove, sentinel.tex_macro, escape.latex, escape.xml, formats.upload |
-| Privacy and placeholders | reserved.keys, reserved.date_format, placeholder.key_rules, placeholder.autoname, rebase.min_similarity, cover_letter.marker, sensitive_scan.min_len |
-| Webapp UI | ui.quick_label.default, ui.auto_cover_letter.default, ui.session_reset.remember, ui.how_to_use.open, ui.output_panel.size, ui.autosave.debounce, ui.toast.durations, ui.api_health, ui.highlight.colors, branding |
+| Privacy and placeholders | reserved.keys, reserved.date_format, placeholder.key_rules, placeholder.autoname, rebase.min_similarity, parsee.autoplace, cover_letter.marker, sensitive_scan.min_len |
+| Webapp UI | ui.quick_label.default, ui.auto_cover_letter.default, ui.session_reset.remember, ui.how_to_use.open, ui.output_panel.size, ui.placeholder_list.size, ui.autosave.debounce, ui.toast.durations, ui.api_health, ui.highlight.colors, branding |
 | Dev, storage, CLI | dev.ports, storage.sessions_dir, storage.documents_dir, session.name_max, cli.paths, cli.default_posting, cli.default_format, test.matrix |
 
 ## LLM and models
@@ -97,14 +97,14 @@ You are billed only for tokens generated, so a high cap is cheap.
 
 ### llm.claude.effort
 Fallback `output_config.effort` for models flagged `"thinking": "adaptive"`
-when a call names no effort (callers normally pass one, see `llm.effort`). Do
-not switch to `thinking: disabled`: Opus 5 rejects it above `high` effort.
-Haiku 4.5 rejected effort or adaptive-thinking keys. Haiku 5.5 supports
-adaptive thinking; the catalog marks it accordingly, and calls send effort.
+when a call names no effort (callers normally pass one, see `llm.effort`).
+All three current Claude models use adaptive thinking by default and receive
+the per-call effort.
 
 ### llm.effort
 `EFFORT` in `LLM_CALL.py`: thinking effort per call type (`tailor`,
-`cover_letter`, `retry`, `cover_letter_retry`, `declutter`, `repair`). Passed
+`cover_letter`, `retry`, `cover_letter_retry`, `declutter`, `repair`,
+`parsee`). Passed
 as `ask_json(..., effort=...)`; only adaptive-thinking Claude models use it.
 Writing calls get more thought than trimming calls.
 
@@ -212,6 +212,18 @@ Cover-letter prompts in `COVER_LETTER_CALL.py`: `_CORE`, `_TEMPLATE_SECTION`,
 (other docx tables), `_FREEFORM_SECTION` (200-350 words), and
 `_PAGE_TARGET_SECTION`. The VOICE GUIDE (`cover_letter.voice_guide`) is
 appended last. mod_deg does not apply to cover letters.
+
+### prompt.parsee.system
+`PARSEE_SYSTEM` in `PARSEE_CALL.py`: the ParseeResume follow-up call
+(`PARSEE_FILL`, Parsee sessions only, see `docs/PARSEE_RESUME.md`). Writes
+only the ParseeResume-only tailor placeholders; the rest of the ParseeResume
+(mirrored first-pass RecruiterResume values, `[KEY]` markers for sensitive
+spans) is read-only context it must not contradict or repeat. It may remove
+a key listed in `removable` (standalone Parsee-only bullets) when it has no
+honest relevance or only repeats read-only evidence (rule 6); the local
+`guard_removals` keeps one bullet per entry. Ends with the
+mod_deg guide for the call's level, like `prompt.resume.system`. Runs on the
+resume model at `EFFORT["parsee"]`.
 
 ### prompt.cover_letter.retry
 `CL_RETRY_SYSTEM`: cover-letter page-fit editor (edits + full row lists),
@@ -418,7 +430,8 @@ Background: `docs/ARCHITECTURE.md` (Template delimiters).
 - **Mirrors (all must change together):** the upload hazard scan, the token
   strings written by `_generate_template_files` in `tailor.py`, the
   masked-resume regexes in `cover_letter.py`, nested-reference resolution in
-  `context_helpers.py`, the protected-cell regex in `table_actions.py`.
+  `context_helpers.py`, the protected-cell regex in `table_actions.py`, the
+  ParseeResume token pattern in `backend/api/parsee.py`.
 - **Untagged mentions:** the cover-letter prompts say `{{ key }}`, and the
   Tailor-disabled tooltip in `TopBar.vue` lists the markers.
 - **Warning:** existing sessions already have templates on disk with the old
@@ -487,6 +500,14 @@ attaching one to rewritten content.
 - **Verify:** `python scripts/check_placeholder_rebase.py` (and its
   `--sessions OLD NEW` probe on local sessions).
 
+### parsee.autoplace
+`AUTOPLACE_MIN_SCORE` and `AUTOPLACE_MIN_FUZZY_CHARS` in
+`backend/api/parsee_autoplace.py`: the lowest similarity score a fuzzy match
+needs to be placed by **Auto-place mirrors**, and the shortest placeholder
+text tried fuzzily (shorter text is placed only by exact or case-insensitive
+match). Raise the score for fewer, safer matches. Verify with
+`python scripts/check_parsee_session.py`.
+
 ### cover_letter.marker
 Format of the neutral markers (`[NAME]`) that replace sensitive values in the
 resume text sent to the cover-letter LLM, and that freeform letters use for
@@ -514,6 +535,8 @@ Whether the cover letter auto-generates after each successful resume output.
 Applies when the session has no saved choice and when **Default settings** is
 used. The API mirrors the fallback for older sessions. Also update the stated
 default in `docs/UI.md` and `README.md` when this changes.
+- **Mirrors:** Parsee sessions start with it off (`DEFAULT_AUTO_GEN_CL_PARSEE`
+  in `pipeline.ts`, and `upload.py` when it creates the session).
 
 ### ui.session_reset.remember
 Number of days the browser remembers each reset confirmation for one Resumate
@@ -526,6 +549,12 @@ Whether the How-to-use panel in the empty viewer starts expanded.
 ### ui.output_panel.size
 `MIN_HEIGHT`, `RESERVED_TOP` and the default `height` of the resizable Output
 panel, in pixels.
+
+### ui.placeholder_list.size
+`LIST_MIN_HEIGHT` and `LIST_MAX_SHARE` in `PlaceholderList.vue`: the
+placeholder list's default (and smallest) max height in px, and the share of
+the window height the drag bar under it may grow it to. Page state only.
+Update `docs/UI.md` if the behavior changes.
 
 ### ui.autosave.debounce
 Delay after the last keystroke before ACC and Additional Instructions are

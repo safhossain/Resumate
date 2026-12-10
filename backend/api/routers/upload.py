@@ -6,7 +6,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
-from ..models import DocumentElement, JinjaHazard, UploadResponse
+from ..models import DocumentElement, JinjaHazard, ParseeDocInfo, UploadResponse
 from .. import session_store
 
 router = APIRouter()
@@ -291,10 +291,36 @@ def _name_taken(name: str) -> HTTPException:
     )
 
 
+def _process_parsee(path: Path, filename: str) -> dict:
+    """The ParseeResume sub-document for a new Parsee session (docx only)."""
+    rendered_html, structure, raw_text = _process_docx(path)
+    return {
+        "file_format": "docx",
+        "original_filename": filename,
+        "rendered_html": rendered_html,
+        "raw_text": raw_text,
+        "document_structure": structure,
+        "placeholders": {},
+        "template_generated": False,
+        "jinja_hazards": find_jinja_hazards(raw_text, "docx"),
+        "hidden_hazard_count": _count_hidden_hazards(path, raw_text, "docx"),
+        "hidden_text_parts": hidden_text_parts_for(path, "docx"),
+        "docx_structure": "v2",
+    }
+
+
 @router.post("/upload", response_model=UploadResponse)
-def upload_file(file: UploadFile = File(...), name: str | None = Form(None)):
+def upload_file(
+    file: UploadFile = File(...),
+    name: str | None = Form(None),
+    parsee_file: UploadFile | None = File(None),
+):
+    """Create a session from *file*. With *parsee_file* it is a Parsee
+    session: *file* is the RecruiterResume and *parsee_file* the ParseeResume
+    (both .docx; docs/PARSEE_RESUME.md)."""
     filename = file.filename or "upload"
     suffix = Path(filename).suffix.lower()
+    parsee_filename = (parsee_file.filename or "parsee.docx") if parsee_file else None
 
     # KNOB formats.upload: file types the webapp accepts for resumes
     if suffix not in (".docx", ".txt", ".tex"):
@@ -302,6 +328,13 @@ def upload_file(file: UploadFile = File(...), name: str | None = Form(None)):
             400,
             f"Unsupported file type: {suffix}. Accepted: .docx, .txt, .tex",
         )
+    if parsee_file is not None:
+        parsee_suffix = Path(parsee_filename).suffix.lower()
+        if suffix != ".docx" or parsee_suffix != ".docx":
+            raise HTTPException(
+                400,
+                "A Parsee session needs two .docx files (RecruiterResume and ParseeResume).",
+            )
 
     format_map = {".docx": "docx", ".txt": "txt", ".tex": "tex"}
     file_format = format_map[suffix]
@@ -331,6 +364,7 @@ def upload_file(file: UploadFile = File(...), name: str | None = Form(None)):
         f.write(content)
 
     tex_pdf_url: str | None = None
+    parsee_doc: dict | None = None
     try:
         if file_format == "docx":
             rendered_html, structure, raw_text = _process_docx(original_path)
@@ -340,6 +374,10 @@ def upload_file(file: UploadFile = File(...), name: str | None = Form(None)):
             rendered_html, structure, raw_text, tex_pdf_url = _process_tex(
                 original_path
             )
+        if parsee_file is not None:
+            parsee_path = sdir / "parsee_original.docx"
+            parsee_path.write_bytes(parsee_file.file.read())
+            parsee_doc = _process_parsee(parsee_path, parsee_filename)
     except Exception as exc:
         import shutil
 
@@ -373,6 +411,11 @@ def upload_file(file: UploadFile = File(...), name: str | None = Form(None)):
         # (body-paragraphs-only) semantics at template-generation time.
         "docx_structure": "v2",
     }
+    if parsee_doc is not None:
+        session_data["session_type"] = "parsee"
+        session_data["parsee"] = parsee_doc
+        # KNOB-MIRROR ui.auto_cover_letter.default: Parsee sessions start with Auto-Generate Cover Letter off
+        session_data["auto_generate_cover_letter"] = False
     # Check and claim the name together, so two uploads can't both take it.
     # (Processing above can take a while for .tex, so it runs unlocked.)
     with session_store.names_lock():
@@ -394,4 +437,7 @@ def upload_file(file: UploadFile = File(...), name: str | None = Form(None)):
         jinja_hazards=[JinjaHazard(**h) for h in jinja_hazards],
         hidden_hazard_count=hidden_hazard_count,
         hidden_text_parts=hidden_text_parts,
+        session_type=session_store.session_type(session_data),
+        parsee=ParseeDocInfo(**parsee_doc) if parsee_doc is not None else None,
+        auto_generate_cover_letter=session_data.get("auto_generate_cover_letter"),
     )

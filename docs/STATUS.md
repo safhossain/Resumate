@@ -39,6 +39,22 @@ runs; the UI reports the run as lost.
 
 ## Decisions
 
+- **ParseeResume sessions (2026-12-09).** For ATSs that parse only the first
+  upload (Workday autofill), a session type chosen at upload holds two DOCX
+  templates: a RecruiterResume (tailored and page-fitted as usual) and a
+  ParseeResume (no page limit, may hold extra sections). Mirroring is by key
+  name only, from the first-pass values; Parsee-only tailor keys get one
+  follow-up call with the rest read-only. Rejected: wording rules per mirror
+  and global Workday normalization (the user writes parser wording into the
+  template or uses another key name), one call for both files, converting
+  existing sessions. See `docs/PARSEE_RESUME.md`.
+- **The ParseeResume follow-up call may remove its own bullets (2026-12-09).**
+  Parsee-only bullets can be irrelevant to a posting, and rewriting them
+  toward it can stretch the truth. Only standalone Parsee-only bullet lines
+  are removable (the RecruiterResume's removal policy, run on the ParseeResume
+  template); every entry keeps a bullet; no count cap; mirrors are never
+  removed by this call. No local duplicate or contradiction checks and no
+  extra LLM or classifier calls: the prompts are trusted for that.
 - **Cover-letter library (2026-11-17).** Uploaded cover letters are saved
   documents that sessions link to, so one mapped letter serves many sessions;
   generated letters stay per session. Scoped to cover letters: a session is
@@ -82,7 +98,9 @@ runs; the UI reports the run as lost.
 3. **PDF input**: `file_type_pdf.py` is a stub.
 4. **Table actions for the resume**: the protocol exists but is wired only for
    cover letters.
-5. **Resume library** (optional): the same saved-document model for resumes,
+5. **ParseeResume follow-ups** (optional): Workday lint warnings (ALL CAPS,
+   education list items, section order); TeX/TXT ParseeResumes; CLI support.
+6. **Resume library** (optional): the same saved-document model for resumes,
    if one mapped resume should serve several sessions.
 
 ## To do (later)

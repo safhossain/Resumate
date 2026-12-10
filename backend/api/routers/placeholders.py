@@ -106,7 +106,8 @@ def _doc_view(session: dict, doc: str) -> dict:
     """The dict holding *doc*'s raw_text/placeholders/file_format.
 
     ``doc="resume"`` is the session root (original layout); ``"cover_letter"``
-    is the optional sub-document slot.
+    is the optional sub-document slot; ``"parsee"`` is the ParseeResume of a
+    Parsee session.
     """
     if doc == "resume":
         return session
@@ -115,7 +116,22 @@ def _doc_view(session: dict, doc: str) -> dict:
         if not cl or not cl.get("uploaded"):
             raise HTTPException(404, "Session has no uploaded cover letter")
         return cl
+    if doc == "parsee":
+        parsee = session.get("parsee")
+        if not parsee:
+            raise HTTPException(404, "Session has no ParseeResume")
+        return parsee
     raise HTTPException(400, f"Invalid doc: {doc!r}")
+
+
+def _mirror_key(session: dict, text: str, ptype: str, taken: set[str]) -> str | None:
+    """For a new ParseeResume placeholder: the RecruiterResume key whose
+    original text is exactly *text* (same type, not yet used in the
+    ParseeResume), so marking the same span in both files mirrors it."""
+    for key, ph in session.get("placeholders", {}).items():
+        if key not in taken and ph.get("type") == ptype and ph.get("selected_text") == text:
+            return key
+    return None
 
 
 def _detached_keys(view: dict) -> set[str]:
@@ -225,7 +241,11 @@ def add_placeholder(body: PlaceholderCreate):
         if not key:
             raise HTTPException(400, "Key is empty after sanitization")
     else:
-        key = _suggest_key(body.selected_text, existing_keys)
+        key = (
+            (_mirror_key(session, body.selected_text, body.type, existing_keys)
+             if body.doc == "parsee" else None)
+            or _suggest_key(body.selected_text, existing_keys)
+        )
 
     if key in existing_keys:
         raise HTTPException(409, f"Key '{key}' already exists")

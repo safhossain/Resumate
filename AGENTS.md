@@ -53,6 +53,7 @@ backend/
                            (page-fit edits), KEYWORD_REPAIR; DEFAULT_MODEL, EFFORT
     COVER_LETTER_CALL.py   cover-letter prompts + calls (voice guide, retry, repair)
     POSTING_CALL.py        job-posting declutter call
+    PARSEE_CALL.py         ParseeResume follow-up call (PARSEE_FILL)
     output_checks.py       local checks: typography, key-word coverage, CL strip list
     cover_letter_voice_default.md  generic voice guide (personal one:
                            backend/resources/cover_letter_voice.md, gitignored)
@@ -81,8 +82,12 @@ backend/
                            sessions, output, cover_letter (+ link), runs
                            (status/cancel), replace_file (replace a
                            document's file, undo), documents (saved cover
-                           letters: list, rename, delete)
+                           letters: list, rename, delete), parsee
+                           (regenerate a ParseeResume)
     table_actions.py       docx table add/delete/edit for cover letters
+    parsee.py              ParseeResume sessions: mirror links, checks,
+                           ParseeJob (first-pass mirror + follow-up + render)
+    parsee_autoplace.py    approximate mirror placement (Auto-place mirrors)
     reserved_placeholders.py, preview.py
 frontend/resumate-webapp/src/
   api/client.ts            typed fetch client, waitForApi()
@@ -135,6 +140,11 @@ python -m backend.main -h           # CLI help; `examples` prints usage examples
     a temporary folder. `python scripts/check_placeholder_rebase.py` (no
     venv needed) checks the carry-over rules; `--sessions OLD NEW [doc]`
     prints counts for two local sessions.
+  - `python scripts/check_parsee_session.py` checks ParseeResume sessions
+    (two-file upload, mirror keys, type-mismatch block, first-pass mirroring,
+    follow-up call payload, Parsee-only bullet removal guards, retry
+    carry-over, failure and Regenerate, auto-place) with a
+    fake LLM in a temporary folder.
   - `python scripts/check_cover_letter_library.py` checks saved cover letters
     (sharing, per-session generated letters, names, delete rules, embedded
     letters, concurrent edits, migration) in a temporary folder.
@@ -168,6 +178,13 @@ for recorded results and coverage limits.
   text-box text can't be seen or marked, so it is never sent. It stays in the
   file and is rendered locally; the viewer shows a note when it exists
   (`hidden_text_parts`).
+  In a ParseeResume session the first call sees only the RecruiterResume;
+  `PARSEE_FILL` sees the ParseeResume with sensitive spans as `[KEY]`
+  markers (plus `redact` backstops and a scrubbed ACC), and sensitive values
+  (mirrored or its own) are filled in locally at render. `PARSEE_FILL` may
+  remove only Parsee-only standalone bullets (`build_removal_policy` on the
+  ParseeResume template, then `guard_removals`: one bullet per entry);
+  mirrors are never edited or removed by it.
 - **Offset contract.** Every format renders one
   `<div data-element-id data-offset class="resume-element">` per element.
   Placeholder offsets index into `raw_text`. Read the contract in
@@ -284,6 +301,7 @@ Design notes live in `docs/` (tracked in git):
 | `docs/ARCHITECTURE.md` | anything; goals, LLM pipelines, API routes, sessions, runs, diffs, offset contract, delimiters |
 | `docs/PAGE_FITTING.md` | `--pages`, page-fit retries, removal policy, REMOVE_BULLETPOINT, MBP layout analysis |
 | `docs/UI.md` | webapp panels, highlight/resize/rename UX, run buttons, Output panel |
+| `docs/PARSEE_RESUME.md` | ParseeResume sessions: two templates, mirroring by key name, the follow-up call |
 | `docs/STATUS.md` | known issues, decisions, to-dos, CLI flags |
 | `docs/KNOBS.md`, `docs/RECIPES.md` | settings and multi-file changes |
 | `docs/llm-pipeline-rework-validation.md` | what the pipeline rework was verified with |

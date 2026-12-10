@@ -208,11 +208,29 @@ def run_dir(session_id: str, run_id: str) -> Path:
 
 # Documents a session can hold. "resume" state lives at the session root
 # (original layout, unchanged for backwards compat); "cover_letter" is an
-# optional sub-document slot with its own structure/placeholders/hazards.
-DOC_KINDS = ("resume", "cover_letter")
+# optional sub-document slot with its own structure/placeholders/hazards;
+# "parsee" is the ParseeResume of a Parsee session (docs/PARSEE_RESUME.md).
+DOC_KINDS = ("resume", "cover_letter", "parsee")
+
+# Session types. "parsee" sessions hold a RecruiterResume (the root resume)
+# and a ParseeResume sub-document; every session saved before this is
+# "standard" (no session_type key).
+SESSION_TYPES = ("standard", "parsee")
+
+# File-name prefixes of each document's original and generated template.
+_DOC_FILE_PREFIX = {
+    "resume": ("original", "template"),
+    "cover_letter": ("cl_original", "cl_template"),
+    "parsee": ("parsee_original", "parsee_template"),
+}
 
 # KNOB-MIRROR formats.upload: format -> stored file suffix
 _FMT_SUFFIX = {"docx": ".docx", "txt": ".txt", "tex": ".tex"}
+
+
+def session_type(data: dict) -> str:
+    """``"parsee"`` for a Parsee session, ``"standard"`` otherwise."""
+    return "parsee" if data.get("session_type") == "parsee" else "standard"
 
 
 def _doc_root(data: dict, doc: str) -> dict:
@@ -224,6 +242,11 @@ def _doc_root(data: dict, doc: str) -> dict:
         if not cl:
             raise KeyError("Session has no cover letter document")
         return cl
+    if doc == "parsee":
+        parsee = data.get("parsee")
+        if not parsee:
+            raise KeyError("Session has no ParseeResume document")
+        return parsee
     raise ValueError(f"Unknown doc kind: {doc!r}")
 
 
@@ -259,7 +282,7 @@ def original_file_path(session_id: str, doc: str = "resume") -> Path:
     data = _load(session_id)
     root = _doc_root(data, doc)
     suffix = _FMT_SUFFIX.get(root["file_format"], "")
-    prefix = "original" if doc == "resume" else "cl_original"
+    prefix = _DOC_FILE_PREFIX[doc][0]
     return _doc_home(session_id, root) / f"{prefix}{suffix}"
 
 
@@ -268,7 +291,7 @@ def template_file_path(session_id: str, doc: str = "resume") -> Path:
     data = _load(session_id)
     root = _doc_root(data, doc)
     fmt = root["file_format"]
-    prefix = "template" if doc == "resume" else "cl_template"
+    prefix = _DOC_FILE_PREFIX[doc][1]
     home = _doc_home(session_id, root)
     if fmt == "docx":
         return home / f"{prefix}.docx"
@@ -412,6 +435,20 @@ def remove_placeholder(session_id: str, key: str, doc: str = "resume") -> None:
 
 
 @_locked
+def replace_all_placeholders(session_id: str, placeholders: dict, doc: str = "resume") -> None:
+    """Swap *doc*'s whole placeholder set for *placeholders* (auto-place):
+    detached placeholders and the last replace summary go too, since their
+    keys and review marks describe the old set."""
+    data = _load(session_id)
+    root = _doc_root(data, doc)
+    root["placeholders"] = dict(placeholders)
+    root["detached_placeholders"] = []
+    root["last_replace"] = None
+    root["template_generated"] = False
+    _save(session_id, data)
+
+
+@_locked
 def reorder_placeholders(session_id: str, ordered_keys: list[str], doc: str = "resume") -> dict:
     """Rebuild the placeholders dict in *ordered_keys* order.
 
@@ -440,6 +477,19 @@ def add_output(session_id: str, output_info: dict) -> None:
     data = _load(session_id)
     data["outputs"].append(output_info)
     _save(session_id, data)
+
+
+@_locked
+def set_output_parsee(session_id: str, output_id: str, parsee_info: dict) -> None:
+    """Replace the ``parsee`` entry of resume output *output_id* (Regenerate
+    ParseeResume). KeyError when the output is gone."""
+    data = _load(session_id)
+    for out in data["outputs"]:
+        if out["output_id"] == output_id:
+            out["parsee"] = parsee_info
+            _save(session_id, data)
+            return
+    raise KeyError(output_id)
 
 
 @_locked
@@ -952,6 +1002,7 @@ def list_sessions() -> list[dict]:
                 "created_at": data["created_at"],
                 "updated_at": data["updated_at"],
                 "starred": data.get("starred", False),
+                "session_type": session_type(data),
             }
         )
     sessions.sort(key=lambda session: session["updated_at"], reverse=True)

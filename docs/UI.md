@@ -60,14 +60,23 @@ check succeeds: Vite is up before uvicorn finishes importing.
 - **Replace file…** on the current-session line swaps in an edited copy of
   the resume (same format) and keeps its placeholders where the text still
   matches. Disabled while a run is going. See "Replacing a file" below.
+- **Two files (Recruiter + Parsee)**: a checkbox under the upload box makes a
+  ParseeResume session (`docs/PARSEE_RESUME.md`). The box then asks for the
+  RecruiterResume (step 1) and the ParseeResume (step 2), both `.docx`;
+  **change** picks another RecruiterResume. The name dialog works as usual.
+  Parsee sessions carry a violet **Parsee** tag on their row and on the
+  current-session line. They start with Auto-Generate Cover Letter off.
 
 ## Two documents (`activeDoc`)
 
-Resume always; optional cover letter. `session.activeDoc` is `'resume' |
-'cover_letter'` and components bind to the `active*` computeds. Opening a
+Resume always; optional cover letter; in a Parsee session also the
+ParseeResume. `session.activeDoc` is `'resume' | 'cover_letter' | 'parsee'`
+and components bind to the `active*` computeds. Opening a
 session lands on the resume. With a session open, a bar sits above the
 document (outside its scroll area, so the scrollbar starts below it): the
-Resume / Cover Letter tabs once a cover letter is uploaded, the file name, and
+document tabs (Resume / Cover Letter once a cover letter is uploaded; in a
+Parsee session **Recruiter** / **Parsee** / Cover Letter), the file name,
+**Replace file…** while the ParseeResume is shown, and
 a **Help** button on the right while the How-to-use pane is minimized. On the
 empty start view the minimized pane shows a small floating tab instead.
 `CoverLetterPanel` also has "View & mark placeholders".
@@ -87,6 +96,9 @@ empty start view the minimized pane shows a small floating tab instead.
 
 ## Placeholder list (`PlaceholderList`)
 
+- The bar under the list drags it taller (never shorter than its default;
+  up to most of the window height). Double-click resets it. The size is page
+  state only: a reload resets it.
 - Row click scrolls the highlight into view with a green locate pulse (clicks
   on controls are ignored).
 - Rename: Enter commits; Esc, click-away or blur cancels; position kept.
@@ -100,6 +112,20 @@ empty start view the minimized pane shows a small floating tab instead.
   amber dot until the replace summary is dismissed, and placeholders that lost
   their place sit in a red **Needs re-marking** tray above the list (key, old
   text, discard button). Their keys stay reserved while they wait.
+- ParseeResume rows (Parsee session, Parsee tab): a teal **mirrors** badge
+  (same key as a RecruiterResume placeholder: takes its first-pass value), a
+  violet **Parsee-only** badge (written by the follow-up call when tailor), or
+  a red **type mismatch** badge and ring (same key, other type: Tailor is
+  disabled with the reason). An amber **text differs** tag means the mirror's
+  marked text differs from the RecruiterResume's. A mirrored sensitive row
+  shows a note instead of a value field: it gets the RecruiterResume's value.
+- **Auto-place mirrors** (ParseeResume tab, next to the Placeholders title;
+  the section shows even with no placeholders): after a confirmation that
+  always appears, it deletes every ParseeResume placeholder (Parsee-only and
+  needs-re-marking ones too) and places a mirror of each RecruiterResume
+  placeholder, sensitive included, where similar text is found. A toast
+  lists the keys it could not place. Placement is approximate; the rest is
+  manual. It cannot be undone.
 
 ## Job posting panel (`JobPostingPanel`)
 
@@ -206,6 +232,15 @@ empty start view the minimized pane shows a small floating tab instead.
   before any letter exists. With a letter: models used, which voice guide,
   local check notes (e.g. a voice-rule repair), table actions, and those
   subtabs.
+- **ParseeResume tab** (Parsee sessions, when the output has a ParseeResume):
+  **Regenerate ParseeResume** (Cancel while it runs; highlighted after a
+  failure), **Download .docx**, the follow-up call's summary, mirrored vs
+  written keys, the bullets it **removed for this posting** (if any), a diff
+  of written and removed keys (removed ones tagged **removed**) and a
+  preview. A failed
+  ParseeResume shows a red **failed** tag on the tab and its error in the
+  pane; the RecruiterResume output is unaffected. Manual retries keep the
+  ParseeResume as is.
 - Completion sounds: iPhone sound for a resume output, Samsung sound for a
   letter. The mute choice is page state (unmuted on reload).
 

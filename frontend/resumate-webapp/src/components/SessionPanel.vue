@@ -19,8 +19,19 @@ const expanded = ref(true)
 
 /* ── naming a new upload ─────────────────────────────────────────── */
 /** A dropped file waiting for a free session name (dialog open). */
-const pendingUpload = ref<{ file: File; suggested: string } | null>(null)
+const pendingUpload = ref<{ file: File; suggested: string; parseeFile?: File } | null>(null)
 const uploadNameError = ref<string | null>(null)
+
+/* ── Parsee sessions: two .docx files (docs/PARSEE_RESUME.md) ─────── */
+/** Upload mode: one resume, or a RecruiterResume + ParseeResume pair. */
+const parseeMode = ref(false)
+/** The RecruiterResume picked first, waiting for its ParseeResume. */
+const recruiterFile = ref<File | null>(null)
+
+function setParseeMode(on: boolean) {
+  parseeMode.value = on
+  recruiterFile.value = null
+}
 
 const errorStatus = parseApiError
 
@@ -45,28 +56,41 @@ function onFileInput(e: Event) {
 
 async function handleFile(file: File) {
   if (session.isUploading || pendingUpload.value) return
+  let parseeFile: File | undefined
+  if (parseeMode.value) {
+    if (!file.name.toLowerCase().endsWith('.docx')) {
+      showFlash('A Parsee session needs two .docx files.', 'error')
+      return
+    }
+    if (!recruiterFile.value) {
+      recruiterFile.value = file // now pick the ParseeResume
+      return
+    }
+    parseeFile = file
+    file = recruiterFile.value
+  }
   // Refresh the list so the duplicate check sees every saved session.
   await session.loadSessions()
   const suggested = defaultSessionName(file.name)
   if (session.isSessionNameTaken(suggested)) {
     uploadNameError.value = null
-    pendingUpload.value = { file, suggested }
+    pendingUpload.value = { file, suggested, parseeFile }
     return
   }
-  await uploadAs(file, suggested)
+  await uploadAs(file, suggested, parseeFile)
 }
 
 /** Upload under *name*; a refused name (409) opens or updates the dialog. */
-async function uploadAs(file: File, name: string) {
+async function uploadAs(file: File, name: string, parseeFile?: File) {
   await pipeline.flushSessionText()
   try {
-    await session.upload(file, name)
+    await session.upload(file, name, parseeFile)
   } catch (err: unknown) {
     const { status, message } = errorStatus(err)
     if (status === 409) {
       // Another session took the name meanwhile: ask again.
       await session.loadSessions()
-      pendingUpload.value = pendingUpload.value ?? { file, suggested: name }
+      pendingUpload.value = pendingUpload.value ?? { file, suggested: name, parseeFile }
       uploadNameError.value = message
     } else {
       showFlash(`Upload failed: ${message}`, 'error')
@@ -75,12 +99,14 @@ async function uploadAs(file: File, name: string) {
   }
   pendingUpload.value = null
   uploadNameError.value = null
+  recruiterFile.value = null
   pipeline.reset()
 }
 
 function cancelUpload() {
   pendingUpload.value = null
   uploadNameError.value = null
+  recruiterFile.value = null
 }
 
 /* ── replace the resume file, keeping placeholders ──────────────── */
@@ -216,7 +242,7 @@ async function openSession(id: string) {
         <div v-if="session.isUploading" class="text-gray-400 text-sm animate-pulse">
           Processing…
         </div>
-        <div v-else>
+        <div v-else-if="!parseeMode">
           <p class="text-sm text-gray-400 mb-2">
             Drop a <span class="text-gray-200 font-medium">.docx</span>,
             <span class="text-gray-200 font-medium">.txt</span>, or
@@ -228,6 +254,45 @@ async function openSession(id: string) {
             <input type="file" accept=".docx,.txt,.tex" class="hidden" @change="onFileInput" />
           </label>
         </div>
+        <!-- Parsee session: RecruiterResume first, then ParseeResume -->
+        <div v-else>
+          <p class="text-sm text-gray-400 mb-2">
+            <template v-if="!recruiterFile">
+              Step 1 of 2: drop the <span class="text-gray-200 font-medium">RecruiterResume</span>
+              <span class="block text-[11px] text-gray-500">the copy a recruiter reads (.docx)</span>
+            </template>
+            <template v-else>
+              Step 2 of 2: drop the <span class="text-violet-300 font-medium">ParseeResume</span>
+              <span class="block text-[11px] text-gray-500">the copy the ATS parses (.docx)</span>
+            </template>
+          </p>
+          <label class="inline-block px-3 py-1.5 bg-gray-800 hover:bg-gray-700 text-sm rounded cursor-pointer transition-colors">
+            Browse
+            <input type="file" accept=".docx" class="hidden" @change="onFileInput" />
+          </label>
+          <p v-if="recruiterFile" class="mt-2 text-[11px] text-gray-500">
+            Recruiter: <span class="text-gray-300">{{ recruiterFile.name }}</span>
+            <button
+              type="button"
+              class="ml-1 cursor-pointer text-gray-500 hover:text-gray-300"
+              title="Choose a different RecruiterResume"
+              @click="recruiterFile = null"
+            >change</button>
+          </p>
+        </div>
+        <label
+          class="mt-3 flex items-center justify-center gap-1.5 text-[11px] text-gray-500 cursor-pointer select-none"
+          title="Two .docx files per tailoring: a RecruiterResume for people and a ParseeResume for the ATS's autofill (Workday). The ParseeResume mirrors the RecruiterResume by placeholder key name."
+        >
+          <input
+            type="checkbox"
+            class="accent-violet-500 w-3 h-3"
+            :checked="parseeMode"
+            :disabled="session.isUploading"
+            @change="setParseeMode(($event.target as HTMLInputElement).checked)"
+          />
+          Two files (Recruiter + Parsee)
+        </label>
       </div>
     </div>
 
@@ -238,13 +303,18 @@ async function openSession(id: string) {
         <span class="ml-1.5 px-1.5 py-0.5 bg-gray-800 rounded text-gray-400 uppercase text-[10px]">
           {{ session.fileFormat }}
         </span>
+        <span
+          v-if="session.isParseeSession"
+          class="ml-1 px-1.5 py-0.5 rounded bg-violet-900/40 text-violet-300 text-[10px]"
+          :title="`ParseeResume: ${session.parsee?.original_filename ?? ''}`"
+        >Parsee</span>
         <button
           type="button"
           class="ml-1.5 cursor-pointer rounded px-1.5 py-0.5 text-[10px] text-gray-400 hover:bg-gray-800 hover:text-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
           :disabled="pipeline.isRunning || replacing"
           :title="pipeline.isRunning
             ? 'Wait for the run to finish'
-            : `Swap in an edited copy of this resume (.${session.fileFormat}); placeholders carry over where the text still matches`"
+            : `Swap in an edited copy of this ${session.isParseeSession ? 'RecruiterResume' : 'resume'} (.${session.fileFormat}); placeholders carry over where the text still matches`"
           @click="onReplaceClick"
         >{{ replacing ? 'Replacing…' : 'Replace file…' }}</button>
         <input
@@ -321,6 +391,11 @@ async function openSession(id: string) {
               <span class="flex min-w-0 items-center gap-1.5">
                 <span class="truncate">{{ s.name }}</span>
                 <span
+                  v-if="s.session_type === 'parsee'"
+                  class="flex-shrink-0 rounded bg-violet-500/15 px-1 text-[10px] text-violet-300"
+                  title="Parsee session: RecruiterResume + ParseeResume"
+                >Parsee</span>
+                <span
                   v-if="session.duplicateNameIds.has(s.session_id)"
                   class="flex-shrink-0 rounded bg-amber-500/15 px-1 text-[10px] text-amber-300"
                   title="Another saved session has the same name. Rename one of them (pencil button) so they are easy to tell apart."
@@ -376,7 +451,7 @@ async function openSession(id: string) {
       :suggested-name="pendingUpload?.suggested ?? ''"
       :server-error="uploadNameError"
       :busy="session.isUploading"
-      @confirm="(name) => pendingUpload && uploadAs(pendingUpload.file, name)"
+      @confirm="(name) => pendingUpload && uploadAs(pendingUpload.file, name, pendingUpload.parseeFile)"
       @cancel="cancelUpload"
     />
   </div>

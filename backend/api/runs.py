@@ -48,6 +48,7 @@ _KIND_LABEL = {
     "tailor": "resume tailoring",
     "retry": "resume retry",
     "cover_letter": "cover-letter generation",
+    "parsee": "ParseeResume regeneration",
 }
 
 ACTIVE_STATUSES = ("running", "committing")

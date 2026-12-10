@@ -1,6 +1,6 @@
 """Replace a document's file while keeping its placeholders, and undo it.
 
-``POST /sessions/{sid}/replace-file?doc=resume|cover_letter`` takes an edited
+``POST /sessions/{sid}/replace-file?doc=resume|cover_letter|parsee`` takes an edited
 copy of the same document (same format). Placeholders are carried over by
 diffing the old and new ``raw_text`` (``placeholder_rebase``); the ones that
 can't be carried wait in ``detached_placeholders``. The previous file and
@@ -74,7 +74,17 @@ def _view(session: dict, doc: str) -> dict:
         if not cl or not cl.get("uploaded"):
             raise HTTPException(404, "Session has no uploaded cover letter")
         return cl
+    if doc == "parsee":
+        parsee = session.get("parsee")
+        if not parsee:
+            raise HTTPException(404, "Session has no ParseeResume")
+        return parsee
     raise HTTPException(400, f"Invalid doc: {doc!r}")
+
+
+def _root(data: dict, doc: str) -> dict:
+    """*doc*'s dict inside a freshly loaded session (for the write)."""
+    return data if doc == "resume" else data[doc]
 
 
 def _reject_if_running(session_id: str) -> None:
@@ -194,7 +204,7 @@ def _replace(session_id: str, session: dict, view: dict, doc: str, fmt: str,
     try:
         with session_store.session_lock(session_id):
             data = session_store.get_session(session_id)
-            root = data if doc == "resume" else data["cover_letter"]
+            root = _root(data, doc)
             root.update({
                 "original_filename": filename,
                 "rendered_html": rendered_html,
@@ -247,7 +257,7 @@ def undo_replace_file(session_id: str, doc: str = "resume"):
             state["tex_pdf_url"] = _tex_pdf_url(session_id, original)
         with session_store.session_lock(session_id):
             data = session_store.get_session(session_id)
-            root = data if doc == "resume" else data["cover_letter"]
+            root = _root(data, doc)
             root.update({k: state.get(k) for k in session_store.DOC_STATE_KEYS})
             root["detached_placeholders"] = state.get("detached_placeholders") or []
             root["revision"] = revision - 1
@@ -266,7 +276,7 @@ def dismiss_replace_report(session_id: str, doc: str = "resume"):
     _view(session, doc)
     with session_store.session_lock(session_id):
         data = session_store.get_session(session_id)
-        root = data if doc == "resume" else data["cover_letter"]
+        root = _root(data, doc)
         root["last_replace"] = None
         session_store._save(session_id, data)
     return {"ok": True}

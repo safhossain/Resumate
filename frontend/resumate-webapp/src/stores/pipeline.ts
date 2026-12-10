@@ -5,6 +5,7 @@ import type {
   ModelsResponse,
   ModelInfo,
   CoverLetterResponse,
+  ParseeResult,
   RunKind,
   RunStartResponse,
   ModelPrefs,
@@ -24,6 +25,7 @@ import {
   getRun as apiGetRun,
   cancelRun as apiCancelRun,
   getActiveRun as apiGetActiveRun,
+  regenerateParsee as apiRegenerateParsee,
 } from '../api/client'
 import { userTimezone } from '../utils/reservedKeys'
 import { showFlash } from '../utils/flash'
@@ -41,6 +43,13 @@ const DEFAULT_FAUX = false
 const DEFAULT_QUICK_LABEL = true
 // KNOB ui.auto_cover_letter.default: Auto-generate cover letter after each resume output
 const DEFAULT_AUTO_GEN_CL = true
+// KNOB-MIRROR ui.auto_cover_letter.default: Parsee sessions start with it off
+const DEFAULT_AUTO_GEN_CL_PARSEE = false
+
+/** The Auto-Generate Cover Letter default for the open session's type. */
+function defaultAutoGenCl(): boolean {
+  return useSessionStore().isParseeSession ? DEFAULT_AUTO_GEN_CL_PARSEE : DEFAULT_AUTO_GEN_CL
+}
 
 /** Delay after the last keystroke before ACC / Additional Instructions are saved. */
 // KNOB ui.autosave.debounce: delay before ACC / Additional Instructions are saved to the session
@@ -66,6 +75,7 @@ const RUN_KIND_LABEL: Record<RunKind, string> = {
   tailor: 'tailor',
   retry: 'retry',
   cover_letter: 'cover-letter',
+  parsee: 'ParseeResume',
 }
 
 export type SessionResetMode = 'defaults' | 'session'
@@ -155,6 +165,7 @@ export const usePipelineStore = defineStore('pipeline', () => {
   const isTailoring = computed(() => activeRun.value?.kind === 'tailor')
   const isRetrying = computed(() => activeRun.value?.kind === 'retry')
   const isGeneratingCl = computed(() => activeRun.value?.kind === 'cover_letter')
+  const isRegeneratingParsee = computed(() => activeRun.value?.kind === 'parsee')
   const isRunning = computed(() => activeRun.value !== null)
   /** Ticks once a second while a run is active, for the elapsed-time label. */
   const now = ref(Date.now())
@@ -377,7 +388,7 @@ export const usePipelineStore = defineStore('pipeline', () => {
     return saveSessionPreference(sessionId, () => apiUpdateModelPrefs(sessionId, prefs))
   }
 
-  function applyAutoGenCl(value = DEFAULT_AUTO_GEN_CL) {
+  function applyAutoGenCl(value = defaultAutoGenCl()) {
     autoGenCl.value = value
   }
 
@@ -436,7 +447,7 @@ export const usePipelineStore = defineStore('pipeline', () => {
     applyModelPrefs(defaults)
     const [modelsSaved, autoGenSaved, cleared] = await Promise.all([
       saveModelPrefs(sessionId, defaults).then(() => true, () => false),
-      saveAutoGenCl(sessionId, DEFAULT_AUTO_GEN_CL).then(() => true, () => false),
+      saveAutoGenCl(sessionId, defaultAutoGenCl()).then(() => true, () => false),
       instructionsCleared,
     ])
     if (!modelsSaved || !autoGenSaved || !cleared) {
@@ -657,6 +668,8 @@ export const usePipelineStore = defineStore('pipeline', () => {
     }
     if (st.kind === 'cover_letter') {
       await _finishCoverLetter(_follow<CoverLetterResponse>(st.run_id))
+    } else if (st.kind === 'parsee') {
+      await _finishParsee(_follow<ParseeResult>(st.run_id), null)
     } else {
       await _finishResume(_follow<TailorResponse>(st.run_id))
     }
@@ -743,6 +756,42 @@ export const usePipelineStore = defineStore('pipeline', () => {
     if (autoGenCl.value) {
       await generateCoverLetter()
     }
+  }
+
+  /** Apply a regenerated ParseeResume to the output it belongs to (when it
+   * is the one shown; *outputId* null = whichever is shown). */
+  async function _finishParsee(outcome: Promise<RunOutcome<ParseeResult>>, outputId: string | null) {
+    try {
+      const res = await outcome
+      if (res.status !== 'succeeded') return
+      const out = latestOutput.value
+      if (out && (outputId === null || out.output_id === outputId)) {
+        latestOutput.value = { ...out, parsee: res.result }
+      }
+      if (res.result.status === 'ok') {
+        showFlash('ParseeResume regenerated.', 'info')
+      } else {
+        showFlash(`ParseeResume failed again: ${res.result.error ?? 'unknown error'}`, 'error', ERROR_FLASH_MS)
+      }
+    } catch (e: unknown) {
+      showFlash(e instanceof Error ? e.message : String(e), 'error', ERROR_FLASH_MS)
+    }
+  }
+
+  /** Remake the shown output's ParseeResume (Parsee sessions). */
+  async function regenerateParsee() {
+    const sessionId = useSessionStore().sessionId
+    const out = latestOutput.value
+    if (!sessionId || !out || activeRun.value) return
+    const opts = {
+      timezone: userTimezone(),
+      additionalInstructions: additionalInstructions.value,
+      finalInstructions: finalInstructions.value,
+    }
+    await _finishParsee(
+      _run<ParseeResult>('parsee', sessionId, () => apiRegenerateParsee(sessionId, out.output_id, opts)),
+      out.output_id,
+    )
   }
 
   async function generateCoverLetter() {
@@ -834,6 +883,8 @@ export const usePipelineStore = defineStore('pipeline', () => {
     setAutoGenCl,
     clPages,
     isGeneratingCl,
+    isRegeneratingParsee,
+    regenerateParsee,
     latestClOutput,
     clError,
     generateCoverLetter,

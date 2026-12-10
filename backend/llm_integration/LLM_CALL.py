@@ -47,6 +47,7 @@ EFFORT: dict[str, str] = {
     "cover_letter_retry": "low",
     "declutter": "low",
     "repair": "low",
+    "parsee": "medium",
 }
 
 

@@ -9,6 +9,7 @@ from ..models import (
     DEFAULT_AUTO_GENERATE_COVER_LETTER,
     DocumentElement,
     JinjaHazard,
+    ParseeDocInfo,
     SessionDetail,
     SessionRenameRequest,
     SessionStarUpdateRequest,
@@ -71,6 +72,8 @@ def get_session(session_id: str):
         revision=data.get("revision") or 1,
         detached_placeholders=data.get("detached_placeholders") or [],
         last_replace=data.get("last_replace"),
+        session_type=session_store.session_type(data),
+        parsee=ParseeDocInfo(**data["parsee"]) if data.get("parsee") else None,
     )
 
 

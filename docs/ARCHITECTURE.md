@@ -31,6 +31,10 @@ with an LLM while keeping the user's own template.
 - **Multi-provider LLM** through `AI_API/api_scripts/api_gateway.py`.
 - **Separation of duties.** Writing calls do the content work; page-fit
   calls only fit the measured page (`docs/PAGE_FITTING.md`).
+- **ParseeResume sessions** (webapp, DOCX only). A session type chosen at
+  upload: each tailor run also writes a ParseeResume, an ATS-autofill copy
+  that mirrors the RecruiterResume by placeholder key name. See
+  "ParseeResume sessions" below and `docs/PARSEE_RESUME.md`.
 
 ## Repo layout
 
@@ -50,6 +54,7 @@ backend/
     COVER_LETTER_CALL.py     CL_CALL_TEMPLATE, CL_CALL_FREEFORM, CL_RETRY,
                              CL_REPAIR, voice-guide loading
     POSTING_CALL.py          job-posting declutter
+    PARSEE_CALL.py           ParseeResume follow-up call (PARSEE_FILL)
     output_checks.py         typography fix, key-word coverage, CL strip list
     mod_deg_examples.py      mod_deg rubric + examples (brace-free)
     cover_letter_voice_default.md   generic voice guide
@@ -86,9 +91,9 @@ cover letters), `backend/outputs/`,
 - Claude: Messages API with JSON schema in `output_config.format`.
   `CLAUDE_MAX_TOKENS = 16_000` covers thinking plus text; a reply that hits
   `max_tokens` with no text is retried once at double the budget. Models
-  flagged `thinking: "adaptive"` (Opus 5, Sonnet 5, Haiku 5.5) get the call's
-  effort (`EFFORT` in `LLM_CALL.py`; fallback `CLAUDE_ADAPTIVE_EFFORT`).
-  Never send `thinking: disabled`. Haiku 4.5 gets no thinking/effort keys.
+  flagged `thinking: "adaptive"` (Opus 5.5, Sonnet 5.5, Haiku 5.5) use the
+  provider's default adaptive thinking and get the call's effort (`EFFORT`
+  in `LLM_CALL.py`, with `CLAUDE_ADAPTIVE_EFFORT` as the fallback).
 - OpenAI and xAI: Responses API with `store=False` and strict JSON schema.
   Kimi k2.6: Chat Completions. Gemini and DeepSeek: their own handlers.
   DeepSeek has no schema mode, so the schema goes in the prompt.
@@ -183,7 +188,7 @@ posting -> declutter (retry model; cached per raw posting; raw on failure)
 - `session_store.py`: all `session.json` and library I/O. Per-session
   re-entrant lock around load-modify-save (plus the lock of the saved cover
   letter it links to, see below); atomic writes (temp file + `os.replace`).
-  CRUD takes `doc: "resume" | "cover_letter"`. Placeholder dict order is the
+  CRUD takes `doc: "resume" | "cover_letter" | "parsee"`. Placeholder dict order is the
   UI list order.
 - `runs.py`: background runs (below).
 - `table_actions.py`: table state, action validation/application, and
@@ -200,10 +205,11 @@ Routes (all under `/api`):
 | placeholders | `POST /placeholder`; `PATCH /placeholder/{sid}/reorder`; `PATCH /placeholder/{sid}/{key}/resize`, `/rename`, `/type`, `/value`; `POST /placeholder/{sid}/{key}/reattach`; `DELETE /placeholder/{sid}/{key}`, `/{key}/detached` (all take `?doc=`) |
 | replace_file | `POST /sessions/{sid}/replace-file`, `/replace-file/undo`; `DELETE /sessions/{sid}/replace-file/report` (all take `?doc=`) |
 | tailor | `POST /generate-template`; `POST /tailor`, `POST /retry` (202 runs); `GET /models` |
+| parsee | `POST /parsee/regenerate` (202 run), `POST /parsee/auto-place` (Parsee sessions) |
 | cover_letter | `POST /cover-letter/upload`; `POST /sessions/{sid}/cover-letter/link`; `DELETE /cover-letter/{sid}`; `GET /cover-letter/voice-guide`; `POST /cover-letter/generate` (202 run) |
 | documents | `GET /documents?kind=cover_letter`; `PATCH /documents/{id}/name`; `DELETE /documents/{id}` |
 | sessions | `GET /sessions`, `GET /sessions/{sid}`; `PATCH /sessions/{sid}/name`, `/starred`, `/acc`, `/additional-instructions`, `/cl-instructions`, `/model-prefs`, `/auto-generate-cover-letter`; `DELETE /sessions/{sid}`, `/sessions/all` |
-| output | `GET /output/{sid}/{oid}/preview`, `/download`, `/download/stage/{stage}`, `/download/stage/{stage}/tex` |
+| output | `GET /output/{sid}/{oid}/preview`, `/download`, `/download/stage/{stage}`, `/download/stage/{stage}/tex`, `/parsee/preview`, `/parsee/download` |
 | runs | `GET /runs/{rid}`; `POST /runs/{rid}/cancel`; `GET /sessions/{sid}/active-run` |
 
 Session names: `name` is display-only (folders, paths, runs and URLs use
@@ -217,7 +223,7 @@ before names existed have `name: null`; `effective_name` gives them the
 auto-name, so the API always returns a name and old duplicates are visible
 without a migration.
 
-Document fields added by "replace file" (resume root and `cover_letter`;
+Document fields added by "replace file" (resume root, `cover_letter` and `parsee`;
 all default safely): `revision` (1), `detached_placeholders` ([]),
 `last_replace` (null), `revision_history` ([]).
 
@@ -275,6 +281,53 @@ is shared by every session that links it.
   keeping the session's generated letters.
 - `CoverLetterInfo` adds `document_id`, `document_name` and
   `shared_session_count` (other sessions using the same letter).
+
+## ParseeResume sessions (`api/parsee.py`, `PARSEE_CALL.py`)
+
+Full design and decisions: `docs/PARSEE_RESUME.md`. In short:
+
+- `POST /upload` with a second file (`parsee_file`) creates a session with
+  `session_type: "parsee"`. Both files must be `.docx`. The RecruiterResume
+  is the session root (doc kind `resume`); the ParseeResume is the embedded
+  sub-document `parsee` (doc kind `parsee`, files `parsee_original.docx` /
+  `parsee_template.docx`). Sessions without `session_type` are `standard`.
+  No route converts an existing session.
+- Mirroring is by key name only (`parsee.links`): a Parsee key that also
+  exists in the RecruiterResume is a **mirror**; the rest are
+  **Parsee-only**. Marking text in the ParseeResume that equals an unused
+  Recruiter placeholder's text suggests that key (`_mirror_key`).
+- `/tailor` runs `check_parsee` first (400 on a mirror whose type differs
+  between files, Jinja hazards or a detached sensitive placeholder in the
+  ParseeResume). The first `CALL` sees only the RecruiterResume.
+- After the first call, `ParseeJob` takes the **first-pass** values for
+  mirrored tailor keys (the removal sentinel included, so a first-pass
+  removal is removed in the ParseeResume too) and starts `PARSEE_FILL` on a
+  helper thread for Parsee-only tailor keys while page fitting runs. That call
+  gets the ParseeResume text with mirrored values filled in, sensitive spans
+  as `[KEY]` markers and its own keys as tokens, the Recruiter values not
+  mirrored, the first call's summary and key words, the decluttered posting
+  and the scrubbed ACC. It returns only its own keys. It may also remove a
+  Parsee-only key that is a standalone bullet in the ParseeResume template
+  (`build_removal_policy`, as for the RecruiterResume); `guard_removals`
+  then keeps at least one bullet per entry, with mirrored first-pass
+  bullets counting as survivors. Mirrors are never removed by it. Sensitive
+  values are filled in locally at render, as in the RecruiterResume.
+- The ParseeResume has no page limit or page check. It is stored on the
+  output record as `parsee` (`status`, `file_path`, `template_path`,
+  `placeholders_snapshot`, `mirrored_keys`, `written_keys`, `removed_keys`, `fields`,
+  `original_fields`, `summary`, `model`, `error`). A follow-up or render
+  failure gives `status: "failed"`; the RecruiterResume output is committed
+  anyway. `/retry` copies the entry unchanged.
+- `POST /parsee/auto-place` deletes every ParseeResume placeholder
+  (detached ones and the last replace summary too) and places a mirror of
+  each RecruiterResume placeholder, same key and type, where its text is
+  found (`parsee_autoplace.auto_place`: exact, then ignoring case and
+  whitespace, then a fuzzy match within as many lines, kept at
+  `parsee.autoplace` or above). Spans never overlap. It returns the placed
+  keys and the ones not found; nothing else changes.
+- `POST /parsee/regenerate` (run kind `parsee`) remakes the entry from the
+  output's stored first-pass values and snapshots and commits it with
+  `session_store.set_output_parsee`.
 
 ## Replacing a document's file (`routers/replace_file.py`)
 
@@ -413,6 +466,7 @@ on curly quotes and dashes. Binary formats (docx, PDF) stay binary.
 
 ## Backward compatibility
 
+- No `session_type` -> `standard` and no `parsee` document.
 - No `cover_letter` -> null; no `docx_structure: "v2"` -> body-paragraph
   offsets (re-upload for tables); missing hazard fields are backfilled on load.
 - Outputs without `template_path` / `placeholders_snapshot` (pre-runs) fall

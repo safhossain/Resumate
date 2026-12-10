@@ -57,6 +57,7 @@ const canTailor = computed(
     session.hasSession &&
     !session.hasJinjaHazards &&
     !session.resumeDetachedSensitive.length &&
+    !session.parseeBlockReason &&
     !pipeline.isRunning &&
     session.placeholderList.length > 0 &&
     pipeline.jobPosting.trim().length > 0,
@@ -84,6 +85,7 @@ const disabledReason = computed(() => {
       '(top of the placeholder list) so no personal detail is sent unmarked.'
     )
   }
+  if (session.parseeBlockReason) return 'Tailoring is blocked: ' + session.parseeBlockReason
   const missing: string[] = []
   if (!session.hasSession) missing.push('upload a resume')
   if (!session.placeholderList.length) missing.push('add at least one placeholder')

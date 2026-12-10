@@ -59,7 +59,7 @@ from ..models import (
     TailorRequest,
     TailorResponse,
 )
-from .. import runs, session_store
+from .. import parsee, runs, session_store
 
 router = APIRouter()
 
@@ -825,6 +825,7 @@ def tailor(req: TailorRequest):
         raise HTTPException(400, "No placeholders defined")
     _reject_if_jinja_hazards(session)
     reject_if_detached_sensitive(session, "Tailoring")
+    parsee.check_parsee(session)
 
     model = resolve_model_or_400(req.model, DEFAULT_MODEL)
     # The retry model also runs the posting declutter; empty = same as model.
@@ -834,7 +835,13 @@ def tailor(req: TailorRequest):
         # The session dict loaded above IS the snapshot: placeholders, format
         # and structure as of this click. Later edits only affect later runs.
         template_path = snapshot_template(req.session_id, session, "resume", workdir)
-        return lambda ctx: _tailor_pipeline(ctx, req, session, template_path, model, retry_model)
+        parsee_template = (
+            snapshot_template(req.session_id, session["parsee"], "parsee", workdir)
+            if parsee.is_parsee_session(session) else None
+        )
+        return lambda ctx: _tailor_pipeline(
+            ctx, req, session, template_path, model, retry_model, parsee_template,
+        )
 
     return start_snapshot_run(req.session_id, "tailor", prepare)
 
@@ -846,6 +853,7 @@ def _tailor_pipeline(
     template_path: Path,
     model: str,
     retry_model: str,
+    parsee_template: Path | None = None,
 ) -> TailorResponse:
     fmt = session["file_format"]
     out_dir = ctx.workdir
@@ -911,6 +919,25 @@ def _tailor_pipeline(
     ]
     changes_summary: str = initial_summary
     target = target_line(posting["company"], posting["role"])
+
+    # Parsee sessions: the ParseeResume takes these first-pass values (before
+    # page fitting); its own placeholders are written alongside page fitting.
+    parsee_job: parsee.ParseeJob | None = None
+    parsee_entry: dict | None = None
+    if parsee_template is not None:
+        try:
+            parsee_job = parsee.job_for_tailor(
+                session=session, template_path=parsee_template, first_pass=dict(mod_fields),
+                recruiter_sensitive=sensitive_fields, timezone=req.timezone,
+                posting=posting["posting"], target=target, keywords=keywords,
+                content_brief=initial_summary, acc=req.acc, mod_deg=mod_deg, faux=req.faux,
+                model=model, additional_instructions=req.additional_instructions,
+                final_instructions=req.final_instructions, where=req.session_id,
+            )
+            parsee_job.start()
+        except Exception as exc:
+            print(f"PARSEE PREPARE FAILED [{req.session_id}]: {exc}")
+            parsee_entry = {"status": "failed", "error": f"Could not prepare the ParseeResume: {exc}"}
     run_info = {
         "retry_model": retry_model,
         "keywords": keywords,
@@ -1121,6 +1148,13 @@ def _tailor_pipeline(
                     }
                 )
 
+    if parsee_job is not None:
+        if parsee_job.needs_llm:
+            ctx.checkpoint(f"ParseeResume: waiting for {model}", llm=True)
+        else:
+            ctx.checkpoint("Building ParseeResume")
+        parsee_entry = parsee_job.finish(out_dir, run_meta)
+
     ctx.checkpoint("Building preview")
     preview_html = render_preview_html(output_path, fmt)
 
@@ -1165,6 +1199,7 @@ def _tailor_pipeline(
         "changes_log": [e.model_dump() for e in changes_log],
         "base_fields": base_fields,
         "stages": stages,
+        "parsee": parsee_entry,
         **run_info,
         **run_fields,
     }
@@ -1184,6 +1219,7 @@ def _tailor_pipeline(
         changes_log=changes_log,
         stage_downloads=stage_downloads,
         stage_diffs=stage_diffs,
+        parsee=parsee.result(req.session_id, output_id, parsee_entry),
         **output_insights(output_info),
     )
 
@@ -1400,6 +1436,8 @@ def _retry_pipeline(
         "run_dir": str(out_dir),
         "template_path": str(template_path),
         "placeholders_snapshot": placeholders_snapshot,
+        # Retries change the RecruiterResume only; the ParseeResume carries over.
+        "parsee": prev_output.get("parsee"),
     }
     ctx.commit(lambda: _commit_resume_output(req.session_id, output_info))
 
@@ -1416,6 +1454,7 @@ def _retry_pipeline(
         changes_log=changes_log,
         stage_downloads=stage_downloads,
         stage_diffs=stage_diffs,
+        parsee=parsee.result(req.session_id, output_id, output_info["parsee"]),
         **output_insights(output_info),
     )
 

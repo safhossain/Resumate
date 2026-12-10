@@ -40,9 +40,20 @@ export interface UploadResponse {
   /** docx regions with text the viewer doesn't show ('header', 'footer',
    * 'text box'). Kept in the output, never sent to the LLM. */
   hidden_text_parts?: string[]
+  /** 'standard' | 'parsee'. Parsee sessions also return their ParseeResume. */
+  session_type?: SessionType
+  parsee?: ParseeDocInfo | null
+  /** Set for Parsee sessions, which start with Auto-Generate Cover Letter off. */
+  auto_generate_cover_letter?: boolean | null
 }
 
-export type DocKind = 'resume' | 'cover_letter'
+/** 'parsee' = a two-file session: RecruiterResume (the resume) + ParseeResume
+ * (docs/PARSEE_RESUME.md). */
+export type SessionType = 'standard' | 'parsee'
+
+/** The resume (RecruiterResume in a Parsee session), the cover letter, or the
+ * ParseeResume of a Parsee session. */
+export type DocKind = 'resume' | 'cover_letter' | 'parsee'
 
 /* ── replace file, keep placeholders ─────────────────────────────── */
 
@@ -111,6 +122,38 @@ export interface PlaceholderResponse {
   value: string | null
   warning: string | null
   reserved_note: string | null
+}
+
+/** The ParseeResume of a Parsee session (always .docx). */
+export interface ParseeDocInfo extends RevisionFields {
+  file_format: string
+  original_filename: string | null
+  rendered_html: string
+  raw_text: string
+  document_structure: DocumentElement[]
+  placeholders: Record<string, PlaceholderResponse>
+  template_generated: boolean
+  jinja_hazards: JinjaHazard[]
+  hidden_hazard_count: number
+  hidden_text_parts?: string[]
+}
+
+/** The ParseeResume made with one resume output. */
+export interface ParseeResult {
+  status: 'ok' | 'failed'
+  preview_html: string | null
+  download_url: string | null
+  summary: string
+  error: string | null
+  model: string | null
+  /** Keys that took the RecruiterResume's first-pass value. */
+  mirrored_keys: string[]
+  /** ParseeResume-only keys the follow-up call changed. */
+  written_keys: string[]
+  /** ParseeResume-only bullets the follow-up call removed for this posting. */
+  removed_keys: string[]
+  /** Original -> generated values of the written (and removed) keys. */
+  diffs: FieldDiff[]
 }
 
 export interface TailorRequest {
@@ -193,6 +236,8 @@ export interface TailorResponse {
   /** 'decluttered' | 'cached' | 'skipped' | 'rejected' | 'failed: ...' */
   declutter_status: string | null
   retry_model: string | null
+  /** Parsee sessions only: the ParseeResume made with this output. */
+  parsee?: ParseeResult | null
 }
 
 export interface SessionSummary {
@@ -206,6 +251,7 @@ export interface SessionSummary {
   created_at: string
   updated_at: string
   starred: boolean
+  session_type?: SessionType
 }
 
 /** The cover-letter sub-document attached to a resume session.
@@ -323,6 +369,8 @@ export interface SessionDetail extends RevisionFields {
    * 'text box'). Kept in the output, never sent to the LLM. */
   hidden_text_parts?: string[]
   cover_letter: CoverLetterInfo | null
+  session_type?: SessionType
+  parsee?: ParseeDocInfo | null
 }
 
 /** Relative token-pricing tier, defined per model in the backend MODELS dict. */
@@ -340,7 +388,7 @@ export interface ModelsResponse {
 
 /* ── background runs (backend/api/runs.py) ──────────────────────── */
 
-export type RunKind = 'tailor' | 'retry' | 'cover_letter'
+export type RunKind = 'tailor' | 'retry' | 'cover_letter' | 'parsee'
 export type RunStatus = 'running' | 'committing' | 'succeeded' | 'failed' | 'cancelled'
 
 /** HTTP 202 reply of /tailor, /retry and /cover-letter/generate. */
@@ -355,7 +403,7 @@ export interface RunStatusResponse<T = unknown> {
   session_id: string
   kind: RunKind
   status: RunStatus
-  /** Human-readable current step, e.g. "Calling claude/opus-5". */
+  /** Human-readable current step, e.g. "Calling claude/opus-5.5". */
   stage: string
   elapsed_s: number
   /** TailorResponse (tailor/retry) or CoverLetterResponse once succeeded. */
@@ -399,11 +447,14 @@ export async function waitForApi(timeoutMs = 120_000): Promise<boolean> {
 }
 
 /** Upload a resume as a new session named *name* (the server auto-names it
- * from the file when omitted). 409 when another session uses that name. */
-export async function uploadFile(file: File, name?: string): Promise<UploadResponse> {
+ * from the file when omitted). 409 when another session uses that name.
+ * With *parseeFile* it is a Parsee session: *file* is the RecruiterResume and
+ * *parseeFile* the ParseeResume (both .docx). */
+export async function uploadFile(file: File, name?: string, parseeFile?: File): Promise<UploadResponse> {
   const fd = new FormData()
   fd.append('file', file)
   if (name !== undefined) fd.append('name', name)
+  if (parseeFile) fd.append('parsee_file', parseeFile)
   const res = await fetch(`${BASE}/upload`, { method: 'POST', body: fd })
   if (!res.ok) throw new Error(`${res.status}: ${await res.text()}`)
   return res.json()
@@ -733,6 +784,41 @@ export function generateCoverLetter(
       model: opts.model || null,
       retry_model: opts.retryModel || null,
       cl_instructions: opts.clInstructions ?? '',
+    }),
+  })
+}
+
+export interface ParseeAutoPlaceResponse {
+  placed: string[]     // mirror keys placed in the ParseeResume
+  not_found: string[]  // RecruiterResume keys with no match
+  removed: number      // ParseeResume placeholders deleted first
+}
+
+/** Replace every ParseeResume placeholder with mirrors of the RecruiterResume's,
+ * placed approximately by text (Parsee sessions). */
+export function autoPlaceParsee(sessionId: string): Promise<ParseeAutoPlaceResponse> {
+  return request('/parsee/auto-place', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: sessionId }),
+  })
+}
+
+/** Remake the ParseeResume of resume output *outputId* (Parsee sessions). */
+export function regenerateParsee(
+  sessionId: string,
+  outputId: string,
+  opts: { timezone?: string; additionalInstructions?: string; finalInstructions?: string } = {},
+): Promise<RunStartResponse> {
+  return request('/parsee/regenerate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      session_id: sessionId,
+      output_id: outputId,
+      timezone: opts.timezone ?? null,
+      additional_instructions: opts.additionalInstructions ?? '',
+      final_instructions: opts.finalInstructions ?? '',
     }),
   })
 }

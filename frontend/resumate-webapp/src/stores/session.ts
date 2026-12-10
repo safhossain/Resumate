@@ -4,6 +4,8 @@ import type {
   CoverLetterInfo,
   DetachedPlaceholder,
   DocKind,
+  ParseeAutoPlaceResponse,
+  ParseeDocInfo,
   ReplaceReport,
   SavedCoverLetter,
   SessionDetail,
@@ -11,6 +13,7 @@ import type {
   JinjaHazard,
   PlaceholderResponse,
   SessionSummary,
+  SessionType,
 } from '../api/client'
 import {
   uploadFile as apiUpload,
@@ -34,6 +37,7 @@ import {
   dismissReplaceReport as apiDismissReplaceReport,
   reattachPlaceholder as apiReattachPh,
   discardDetachedPlaceholder as apiDiscardDetached,
+  autoPlaceParsee as apiAutoPlaceParsee,
   listSavedCoverLetters as apiListSavedCoverLetters,
   linkCoverLetter as apiLinkCoverLetter,
   renameSavedDocument as apiRenameSavedDocument,
@@ -116,6 +120,13 @@ export const useSessionStore = defineStore('session', () => {
   /** Which document the viewer / placeholder list operate on. */
   const activeDoc = ref<DocKind>('resume')
 
+  /* ── Parsee sessions (docs/PARSEE_RESUME.md) ───────────────────────
+   * The resume above is the RecruiterResume; `parsee` is the ParseeResume.
+   * Its placeholders mirror the RecruiterResume's by key name. */
+  const sessionType = ref<SessionType>('standard')
+  const parsee = ref<ParseeDocInfo | null>(null)
+  const isParseeSession = computed(() => sessionType.value === 'parsee')
+
   /**
    * Cross-component signal: ask the placeholder list to scroll a given
    * placeholder into view (top-aligned when possible). A fresh object is
@@ -178,39 +189,46 @@ export const useSessionStore = defineStore('session', () => {
    * dedicated refs above (TopBar & pipeline always mean the resume). */
   const hasCoverLetterUpload = computed(() => !!coverLetter.value?.uploaded)
   const viewingCoverLetter = computed(() => activeDoc.value === 'cover_letter')
+  const viewingParsee = computed(() => activeDoc.value === 'parsee')
+
+  /** The active sub-document (cover letter or ParseeResume); null = resume. */
+  const activeSub = computed<CoverLetterInfo | ParseeDocInfo | null>(() =>
+    viewingCoverLetter.value ? coverLetter.value : viewingParsee.value ? parsee.value : null,
+  )
+  const viewingSub = computed(() => activeDoc.value !== 'resume')
 
   const activeRenderedHtml = computed(() =>
-    viewingCoverLetter.value ? coverLetter.value?.rendered_html ?? '' : renderedHtml.value,
+    viewingSub.value ? activeSub.value?.rendered_html ?? '' : renderedHtml.value,
   )
   const activeRawText = computed(() =>
-    viewingCoverLetter.value ? coverLetter.value?.raw_text ?? '' : rawText.value,
+    viewingSub.value ? activeSub.value?.raw_text ?? '' : rawText.value,
   )
   const activeStructure = computed<DocumentElement[]>(() =>
-    viewingCoverLetter.value ? coverLetter.value?.document_structure ?? [] : documentStructure.value,
+    viewingSub.value ? activeSub.value?.document_structure ?? [] : documentStructure.value,
   )
   const activePlaceholders = computed<Record<string, PlaceholderResponse>>(() =>
-    viewingCoverLetter.value
-      ? (coverLetter.value?.placeholders ?? {}) as Record<string, PlaceholderResponse>
+    viewingSub.value
+      ? (activeSub.value?.placeholders ?? {}) as Record<string, PlaceholderResponse>
       : placeholders.value,
   )
   const activePlaceholderList = computed(() => Object.values(activePlaceholders.value))
   const activeJinjaHazards = computed<JinjaHazard[]>(() =>
-    viewingCoverLetter.value ? coverLetter.value?.jinja_hazards ?? [] : jinjaHazards.value,
+    viewingSub.value ? activeSub.value?.jinja_hazards ?? [] : jinjaHazards.value,
   )
   const activeHiddenHazardCount = computed(() =>
-    viewingCoverLetter.value ? coverLetter.value?.hidden_hazard_count ?? 0 : hiddenHazardCount.value,
+    viewingSub.value ? activeSub.value?.hidden_hazard_count ?? 0 : hiddenHazardCount.value,
   )
   const activeHiddenTextParts = computed<string[]>(() =>
-    viewingCoverLetter.value ? coverLetter.value?.hidden_text_parts ?? [] : hiddenTextParts.value,
+    viewingSub.value ? activeSub.value?.hidden_text_parts ?? [] : hiddenTextParts.value,
   )
   const activeRevision = computed(() =>
-    viewingCoverLetter.value ? coverLetter.value?.revision ?? 1 : revision.value,
+    viewingSub.value ? activeSub.value?.revision ?? 1 : revision.value,
   )
   const activeDetached = computed<DetachedPlaceholder[]>(() =>
-    viewingCoverLetter.value ? coverLetter.value?.detached_placeholders ?? [] : detachedPlaceholders.value,
+    viewingSub.value ? activeSub.value?.detached_placeholders ?? [] : detachedPlaceholders.value,
   )
   const activeLastReplace = computed<ReplaceReport | null>(() =>
-    viewingCoverLetter.value ? coverLetter.value?.last_replace ?? null : lastReplace.value,
+    viewingSub.value ? activeSub.value?.last_replace ?? null : lastReplace.value,
   )
   /** Keys the last replace changed or moved: marked for a quick review. */
   const activeReviewKeys = computed(() => new Set(
@@ -230,8 +248,57 @@ export const useSessionStore = defineStore('session', () => {
     () => activeJinjaHazards.value.length > 0 || activeHiddenHazardCount.value > 0,
   )
   const activeFileFormat = computed(() =>
-    viewingCoverLetter.value ? coverLetter.value?.file_format ?? '' : fileFormat.value,
+    viewingSub.value ? activeSub.value?.file_format ?? '' : fileFormat.value,
   )
+  /** The active document's file name. */
+  const activeFilename = computed(() =>
+    viewingSub.value ? activeSub.value?.original_filename ?? '' : originalFilename.value,
+  )
+
+  /** How the ParseeResume's placeholders get their values: `mirrored` keys
+   * also exist in the RecruiterResume; `mismatched` mirrors differ in type
+   * (Tailor is blocked); `textDiffers` mirrors started from different text
+   * (a heads-up only: the RecruiterResume's value replaces it). */
+  const parseeLinks = computed(() => {
+    const own = (parsee.value?.placeholders ?? {}) as Record<string, PlaceholderResponse>
+    const mirrored = new Set<string>()
+    const mismatched: string[] = []
+    const textDiffers = new Set<string>()
+    for (const [key, ph] of Object.entries(own)) {
+      const rec = placeholders.value[key]
+      if (!rec) continue
+      mirrored.add(key)
+      if (rec.type !== ph.type) mismatched.push(key)
+      else if (rec.selected_text !== ph.selected_text) textDiffers.add(key)
+    }
+    return { mirrored, mismatched, textDiffers }
+  })
+  const parseeDetachedSensitive = computed(() =>
+    (parsee.value?.detached_placeholders ?? []).filter((d) => d.type === 'sensitive').map((d) => d.key),
+  )
+  const parseeHasJinjaHazards = computed(() =>
+    (parsee.value?.jinja_hazards?.length ?? 0) > 0 || (parsee.value?.hidden_hazard_count ?? 0) > 0,
+  )
+  /** Why Tailor is blocked by the ParseeResume, or null (the server checks too). */
+  const parseeBlockReason = computed<string | null>(() => {
+    if (!isParseeSession.value) return null
+    if (!parsee.value) return 'This Parsee session has no ParseeResume.'
+    const bad = parseeLinks.value.mismatched
+    if (bad.length) {
+      return `ParseeResume placeholder${bad.length === 1 ? '' : 's'} ${bad.join(', ')} ` +
+        `mirror${bad.length === 1 ? 's' : ''} a RecruiterResume placeholder of a different type. ` +
+        'Give them the same type, or rename one.'
+    }
+    if (parseeHasJinjaHazards.value) {
+      return 'The ParseeResume contains template markers; remove them from the file and replace it.'
+    }
+    const det = parseeDetachedSensitive.value
+    if (det.length) {
+      return `Sensitive ParseeResume placeholder${det.length === 1 ? '' : 's'} ${det.join(', ')} ` +
+        'lost their place after a file replace. Re-attach or discard them first.'
+    }
+    return null
+  })
   /** True when a CL upload contains template markers — CL generation is blocked. */
   const clHasJinjaHazards = computed(() => {
     const cl = coverLetter.value
@@ -243,6 +310,14 @@ export const useSessionStore = defineStore('session', () => {
   function _setClPlaceholders(map: Record<string, PlaceholderResponse>) {
     if (!coverLetter.value) return
     coverLetter.value = { ...coverLetter.value, placeholders: map }
+  }
+
+  /** Replace *doc*'s placeholder map immutably. */
+  function _setPlaceholders(doc: DocKind, map: Record<string, PlaceholderResponse>) {
+    if (doc === 'cover_letter') _setClPlaceholders(map)
+    else if (doc === 'parsee') {
+      if (parsee.value) parsee.value = { ...parsee.value, placeholders: map }
+    } else placeholders.value = map
   }
 
   function reset() {
@@ -262,6 +337,8 @@ export const useSessionStore = defineStore('session', () => {
     detachedPlaceholders.value = []
     lastReplace.value = null
     coverLetter.value = null
+    sessionType.value = 'standard'
+    parsee.value = null
     activeDoc.value = 'resume'
   }
 
@@ -287,6 +364,7 @@ export const useSessionStore = defineStore('session', () => {
     const data = await apiGetSession(sid)
     if (sessionId.value !== sid) return
     if (doc === 'resume') _applyResumeDoc(data)
+    else if (doc === 'parsee') parsee.value = data.parsee ?? null
     else {
       coverLetter.value = data.cover_letter ?? null
       void loadSavedCoverLetters()
@@ -318,7 +396,9 @@ export const useSessionStore = defineStore('session', () => {
     await apiDismissReplaceReport(sid, doc)
     if (sessionId.value !== sid) return
     if (doc === 'resume') lastReplace.value = null
-    else if (coverLetter.value) coverLetter.value = { ...coverLetter.value, last_replace: null }
+    else if (doc === 'parsee') {
+      if (parsee.value) parsee.value = { ...parsee.value, last_replace: null }
+    } else if (coverLetter.value) coverLetter.value = { ...coverLetter.value, last_replace: null }
   }
 
   /** Attach a detached placeholder of the active document to new text. */
@@ -331,6 +411,16 @@ export const useSessionStore = defineStore('session', () => {
     return ph
   }
 
+  /** Replace every ParseeResume placeholder with mirrors of the
+   * RecruiterResume's current ones (approximate placement). */
+  async function autoPlaceParseeMirrors(): Promise<ParseeAutoPlaceResponse | null> {
+    const sid = sessionId.value
+    if (!sid || !parsee.value) return null
+    const res = await apiAutoPlaceParsee(sid)
+    await _refreshDoc(sid, 'parsee')
+    return res
+  }
+
   async function discardDetached(key: string) {
     const sid = sessionId.value
     if (!sid) return
@@ -339,11 +429,12 @@ export const useSessionStore = defineStore('session', () => {
     await _refreshDoc(sid, doc)
   }
 
-  /** Upload *file* as a new session called *name* (409 if the name is taken). */
-  async function upload(file: File, name: string) {
+  /** Upload *file* as a new session called *name* (409 if the name is taken).
+   * With *parseeFile* it is a Parsee session (*file* = RecruiterResume). */
+  async function upload(file: File, name: string, parseeFile?: File) {
     isUploading.value = true
     try {
-      const res = await apiUpload(file, cleanSessionName(name))
+      const res = await apiUpload(file, cleanSessionName(name), parseeFile)
       sessionId.value = res.session_id
       sessionName.value = res.name
       fileFormat.value = res.file_format
@@ -360,6 +451,8 @@ export const useSessionStore = defineStore('session', () => {
       lastReplace.value = null
       placeholders.value = {}
       coverLetter.value = null
+      sessionType.value = res.session_type ?? 'standard'
+      parsee.value = res.parsee ?? null
       activeDoc.value = 'resume'
       await loadSessions()
     } finally {
@@ -450,11 +543,7 @@ export const useSessionStore = defineStore('session', () => {
       value,
       doc,
     })
-    if (doc === 'cover_letter') {
-      _setClPlaceholders({ ...activePlaceholders.value, [ph.key]: ph })
-    } else {
-      placeholders.value = { ...placeholders.value, [ph.key]: ph }
-    }
+    _setPlaceholders(doc, { ...activePlaceholders.value, [ph.key]: ph })
     return ph
   }
 
@@ -466,8 +555,7 @@ export const useSessionStore = defineStore('session', () => {
     if (sessionId.value !== sid || activeDoc.value !== doc) return
     const copy = { ...activePlaceholders.value }
     delete copy[key]
-    if (doc === 'cover_letter') _setClPlaceholders(copy)
-    else placeholders.value = copy
+    _setPlaceholders(doc, copy)
   }
 
   async function renamePlaceholder(oldKey: string, newKey: string) {
@@ -485,8 +573,7 @@ export const useSessionStore = defineStore('session', () => {
       k === oldKey ? updated.key : k,
     )
     const rebuilt = rebuildPreservingOrder(renamedMap, orderedKeys)
-    if (doc === 'cover_letter') _setClPlaceholders(rebuilt)
-    else placeholders.value = rebuilt
+    _setPlaceholders(doc, rebuilt)
     return updated
   }
 
@@ -500,11 +587,7 @@ export const useSessionStore = defineStore('session', () => {
       apiUpdatePhType(sid, key, newType as 'tailor' | 'sensitive', doc),
     )
     if (sessionId.value !== sid || activeDoc.value !== doc) return updated
-    if (doc === 'cover_letter') {
-      _setClPlaceholders({ ...activePlaceholders.value, [key]: updated })
-    } else {
-      placeholders.value = { ...placeholders.value, [key]: updated }
-    }
+    _setPlaceholders(doc, { ...activePlaceholders.value, [key]: updated })
     return updated
   }
 
@@ -595,8 +678,7 @@ export const useSessionStore = defineStore('session', () => {
       ...activePlaceholders.value,
       [key]: { ...activePlaceholders.value[key], value },
     }
-    if (doc === 'cover_letter') _setClPlaceholders(map)
-    else placeholders.value = map
+    _setPlaceholders(doc, map)
 
     const sid = sessionId.value
     if (!sid) return
@@ -621,11 +703,7 @@ export const useSessionStore = defineStore('session', () => {
     const doc = activeDoc.value
     const updated = await withSavedPlaceholderValues(sid, () => apiResizePh(sid, key, start, end, doc))
     if (sessionId.value !== sid || activeDoc.value !== doc) return updated
-    if (doc === 'cover_letter') {
-      _setClPlaceholders({ ...activePlaceholders.value, [key]: updated })
-    } else {
-      placeholders.value = { ...placeholders.value, [key]: updated }
-    }
+    _setPlaceholders(doc, { ...activePlaceholders.value, [key]: updated })
     return updated
   }
 
@@ -634,8 +712,7 @@ export const useSessionStore = defineStore('session', () => {
     const doc = activeDoc.value
     const rebuilt = rebuildPreservingOrder(activePlaceholders.value, orderedKeys)
     // optimistic — list reflects new order immediately
-    if (doc === 'cover_letter') _setClPlaceholders(rebuilt)
-    else placeholders.value = rebuilt
+    _setPlaceholders(doc, rebuilt)
     try {
       await apiReorderPh(sessionId.value, Object.keys(rebuilt), doc)
     } catch {
@@ -715,6 +792,8 @@ export const useSessionStore = defineStore('session', () => {
     sessionName.value = data.name
     _applyResumeDoc(data)
     coverLetter.value = data.cover_letter ?? null
+    sessionType.value = data.session_type ?? 'standard'
+    parsee.value = data.parsee ?? null
     activeDoc.value = 'resume'
 
     // Restore saved session text and preferences (lazy import avoids circular dep).
@@ -786,6 +865,16 @@ export const useSessionStore = defineStore('session', () => {
     activeDoc,
     hasCoverLetterUpload,
     viewingCoverLetter,
+    viewingParsee,
+    viewingSub,
+    activeFilename,
+    sessionType,
+    isParseeSession,
+    parsee,
+    parseeLinks,
+    parseeDetachedSensitive,
+    parseeHasJinjaHazards,
+    parseeBlockReason,
     activeRenderedHtml,
     activeRawText,
     activeStructure,
@@ -810,6 +899,7 @@ export const useSessionStore = defineStore('session', () => {
     dismissReplaceReport,
     reattachPlaceholder,
     discardDetached,
+    autoPlaceParseeMirrors,
     clHasJinjaHazards,
     uploadCoverLetter,
     removeCoverLetter,

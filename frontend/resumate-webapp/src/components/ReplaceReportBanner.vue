@@ -20,7 +20,11 @@ const report = computed(() => session.activeLastReplace)
 const changed = computed(() =>
   (report.value?.items ?? []).filter((i) => i.status === 'edited' || i.status === 'relocated'),
 )
-const docLabel = computed(() => (session.viewingCoverLetter ? 'cover letter' : 'resume'))
+const docLabel = computed(() =>
+  session.viewingCoverLetter ? 'cover letter'
+    : session.viewingParsee ? 'ParseeResume'
+      : session.isParseeSession ? 'RecruiterResume' : 'resume',
+)
 
 function clip(text: string | null, n = 90): string {
   const t = (text ?? '').replace(/\s+/g, ' ').trim()

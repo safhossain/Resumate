@@ -47,6 +47,31 @@ def download_output(session_id: str, output_id: str):
     return FileResponse(output_path, filename=output_path.name)
 
 
+# ── ParseeResume (Parsee sessions) ──────────────────────────────────
+
+
+def _parsee_path(session_id: str, output_id: str) -> Path:
+    output = _get_output_or_404(session_id, output_id)
+    entry = output.get("parsee") or {}
+    if entry.get("status") != "ok" or not entry.get("file_path"):
+        raise HTTPException(404, "This output has no ParseeResume")
+    path = Path(entry["file_path"])
+    if not path.exists():
+        raise HTTPException(404, "ParseeResume file missing from disk")
+    return path
+
+
+@router.get("/output/{session_id}/{output_id}/parsee/preview")
+def preview_parsee(session_id: str, output_id: str):
+    return {"preview_html": render_preview_html(_parsee_path(session_id, output_id), "docx")}
+
+
+@router.get("/output/{session_id}/{output_id}/parsee/download")
+def download_parsee(session_id: str, output_id: str):
+    path = _parsee_path(session_id, output_id)
+    return FileResponse(path, filename=path.name)
+
+
 # ── Per-stage download endpoints ────────────────────────────────────
 #
 # stage: "initial" | "auto_retry" | "manual_retry"

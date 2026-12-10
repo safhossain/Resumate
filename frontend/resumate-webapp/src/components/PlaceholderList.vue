@@ -29,6 +29,41 @@ async function discardDetached(key: string, type: string) {
 const autoscroll = ref(true)
 const listEl = ref<HTMLUListElement | null>(null)
 
+/* ── resizable list height (drag the bar under the list) ───────────── */
+// KNOB ui.placeholder_list.size: list's smallest max height (the default) and the share of the window it may grow to
+const LIST_MIN_HEIGHT = 224 // px, the former max-h-56
+const LIST_MAX_SHARE = 0.85
+/** Max height of the list; page state only (resets on reload). */
+const listMaxHeight = ref(LIST_MIN_HEIGHT)
+let listDragStartY = 0
+let listDragStartHeight = 0
+
+function onListDragMove(e: MouseEvent) {
+  const next = listDragStartHeight + (e.clientY - listDragStartY)
+  const cap = Math.max(LIST_MIN_HEIGHT, window.innerHeight * LIST_MAX_SHARE)
+  listMaxHeight.value = Math.round(Math.min(cap, Math.max(LIST_MIN_HEIGHT, next)))
+}
+
+function onListDragEnd() {
+  document.removeEventListener('mousemove', onListDragMove)
+  document.removeEventListener('mouseup', onListDragEnd)
+  document.body.style.cursor = ''
+  document.body.style.userSelect = ''
+}
+
+function startListDrag(e: MouseEvent) {
+  e.preventDefault()
+  listDragStartY = e.clientY
+  // Start from the height on screen, so a short list grows from where it is.
+  listDragStartHeight = Math.max(LIST_MIN_HEIGHT, listEl.value?.offsetHeight ?? LIST_MIN_HEIGHT)
+  document.addEventListener('mousemove', onListDragMove)
+  document.addEventListener('mouseup', onListDragEnd)
+  document.body.style.cursor = 'ns-resize'
+  document.body.style.userSelect = 'none'
+}
+
+onUnmounted(onListDragEnd)
+
 watch(
   () => session.activePlaceholderList.length,
   async () => {
@@ -225,6 +260,79 @@ function downloadPlaceholders() {
   if (Object.keys(sensitiveFields).length) downloadJson(sensitiveFields, 'sensitive_fields.json')
 }
 
+/* ── ParseeResume links (Parsee sessions) ─────────────────────────── */
+type ParseeLink = { label: string; cls: string; title: string } | null
+
+/** How a ParseeResume row gets its value (null outside the ParseeResume). */
+function parseeLink(key: string): ParseeLink {
+  if (!session.viewingParsee) return null
+  const links = session.parseeLinks
+  if (links.mismatched.includes(key)) {
+    return {
+      label: 'type mismatch',
+      cls: 'bg-red-500/20 text-red-300',
+      title: 'Same key as a RecruiterResume placeholder of the other type (tailor vs sensitive). ' +
+        'Tailor is blocked until both have the same type, or one is renamed.',
+    }
+  }
+  if (links.mirrored.has(key)) {
+    return {
+      label: 'mirrors',
+      cls: 'bg-teal-500/15 text-teal-300',
+      title: 'Takes the RecruiterResume value of the same key (its first tailoring pass, before page fitting).',
+    }
+  }
+  return {
+    label: 'Parsee-only',
+    cls: 'bg-violet-500/15 text-violet-300',
+    title: 'Only in the ParseeResume. Tailor placeholders are written by a follow-up call that keeps the rest of the ParseeResume as read-only context.',
+  }
+}
+
+/** A mirrored sensitive placeholder takes the RecruiterResume's value. */
+function mirroredSensitive(key: string, type: string): boolean {
+  return session.viewingParsee && type === 'sensitive' && session.parseeLinks.mirrored.has(key)
+    && !session.parseeLinks.mismatched.includes(key)
+}
+
+/* ── auto-place mirrors (ParseeResume) ─────────────────────────────── */
+const autoPlacing = ref(false)
+
+async function autoPlaceMirrors() {
+  if (autoPlacing.value) return
+  const current = session.activePlaceholderList.length + session.activeDetached.length
+  const recruiter = Object.keys(session.placeholders).length
+  if (!recruiter) {
+    showFlash('The RecruiterResume has no placeholders to mirror yet.', 'warning')
+    return
+  }
+  const ok = window.confirm(
+    'Auto-place mirror placeholders in the ParseeResume?\n\n' +
+    `This DELETES ALL ${current} placeholder${current === 1 ? '' : 's'} currently in the ParseeResume ` +
+    '(Parsee-only ones and any waiting to be re-marked included), then places a mirror of each of the ' +
+    `RecruiterResume's ${recruiter} placeholder${recruiter === 1 ? '' : 's'} (sensitive ones included) ` +
+    'where similar text is found. Placement is approximate: check it, and mark the rest by hand.\n\n' +
+    'This cannot be undone.',
+  )
+  if (!ok) return
+  autoPlacing.value = true
+  try {
+    const res = await session.autoPlaceParseeMirrors()
+    if (!res) return
+    const missing = res.not_found.length
+      ? ` Not found: ${res.not_found.join(', ')}.`
+      : ''
+    showFlash(
+      `Placed ${res.placed.length} of ${res.placed.length + res.not_found.length} mirrors.${missing}`,
+      res.not_found.length ? 'warning' : 'info',
+    )
+  } catch (err) {
+    showFlash(`Auto-place failed: ${parseApiError(err).message}`, 'error')
+  } finally {
+    autoPlacing.value = false
+  }
+}
+
 async function onToggleType(key: string) {
   const updated = await session.togglePlaceholderType(key)
   if (updated?.reserved_note) showFlash(updated.reserved_note, 'info')
@@ -232,7 +340,10 @@ async function onToggleType(key: string) {
 </script>
 
 <template>
-  <div class="p-4 border-b border-gray-800" v-if="session.activePlaceholderList.length || session.activeDetached.length">
+  <div
+    v-if="session.activePlaceholderList.length || session.activeDetached.length || session.viewingParsee"
+    class="p-4 border-b border-gray-800"
+  >
     <div class="flex items-center justify-between mb-2">
       <div class="flex items-center gap-1.5">
         <p class="text-xs text-gray-500 uppercase tracking-wider">
@@ -241,6 +352,11 @@ async function onToggleType(key: string) {
             v-if="session.viewingCoverLetter"
             class="ml-1 px-1.5 py-0.5 rounded bg-teal-900/40 text-teal-300 text-[9px] font-semibold normal-case tracking-normal"
           >cover letter</span>
+          <span
+            v-else-if="session.viewingParsee"
+            class="ml-1 px-1.5 py-0.5 rounded bg-violet-900/40 text-violet-300 text-[9px] font-semibold normal-case tracking-normal"
+            :title="`${session.parseeLinks.mirrored.size} mirror the RecruiterResume by key name; the rest are ParseeResume-only`"
+          >ParseeResume</span>
         </p>
         <button
           class="flex items-center justify-center w-5 h-5 rounded text-gray-600 hover:text-blue-400 hover:bg-gray-700/50 transition-colors"
@@ -251,6 +367,14 @@ async function onToggleType(key: string) {
             <path d="M8 1a.75.75 0 0 1 .75.75v6.19l1.97-1.97a.75.75 0 1 1 1.06 1.06l-3.25 3.25a.75.75 0 0 1-1.06 0L4.22 7.03a.75.75 0 1 1 1.06-1.06L7.25 7.94V1.75A.75.75 0 0 1 8 1ZM2.75 13a.75.75 0 0 0 0 1.5h10.5a.75.75 0 0 0 0-1.5H2.75Z"/>
           </svg>
         </button>
+        <button
+          v-if="session.viewingParsee"
+          type="button"
+          class="ml-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-medium text-violet-300 bg-violet-500/15 hover:bg-violet-500/30 transition-colors disabled:opacity-50"
+          :disabled="autoPlacing"
+          title="Delete all ParseeResume placeholders and place mirrors of the RecruiterResume's placeholders (sensitive included) where similar text is found. Approximate; asks first."
+          @click="autoPlaceMirrors"
+        >{{ autoPlacing ? 'Placing…' : 'Auto-place mirrors' }}</button>
       </div>
       <label
         class="flex items-center gap-1.5 text-[10px] text-gray-600 cursor-pointer select-none"
@@ -309,7 +433,18 @@ async function onToggleType(key: string) {
       </ul>
     </div>
 
-    <ul ref="listEl" class="space-y-1.5 max-h-56 overflow-y-auto pr-3">
+    <p
+      v-if="session.viewingParsee && !session.activePlaceholderList.length && !session.activeDetached.length"
+      class="text-[11px] text-gray-500 leading-snug"
+    >
+      No ParseeResume placeholders yet. Mark text by hand, or use
+      <b class="text-violet-300">Auto-place mirrors</b> to copy the RecruiterResume's.
+    </p>
+    <ul
+      ref="listEl"
+      class="space-y-1.5 overflow-y-auto pr-3"
+      :style="{ maxHeight: listMaxHeight + 'px' }"
+    >
       <li
         v-for="(ph, idx) in session.activePlaceholderList"
         :key="ph.key"
@@ -319,6 +454,7 @@ async function onToggleType(key: string) {
         :class="{
           'opacity-40': dragIndex === idx,
           'ring-1 ring-blue-500/60': overIndex === idx && dragIndex !== null && dragIndex !== idx,
+          'ring-1 ring-red-600/70': session.viewingParsee && session.parseeLinks.mismatched.includes(ph.key),
         }"
         @dragstart="onDragStart(idx, $event)"
         @dragover.prevent="onDragOver(idx)"
@@ -401,6 +537,18 @@ async function onToggleType(key: string) {
               aria-label="changed by the file replace"
             />
           </button>
+          <p v-if="parseeLink(ph.key)" class="mt-0.5 flex flex-wrap items-center gap-1">
+            <span
+              class="rounded px-1 text-[9px] font-semibold"
+              :class="parseeLink(ph.key)!.cls"
+              :title="parseeLink(ph.key)!.title"
+            >{{ parseeLink(ph.key)!.label }}</span>
+            <span
+              v-if="session.parseeLinks.textDiffers.has(ph.key)"
+              class="rounded bg-amber-500/15 px-1 text-[9px] text-amber-300"
+              :title="`Its text here differs from the RecruiterResume's: ${session.placeholders[ph.key]?.selected_text ?? ''}. The RecruiterResume's tailored value replaces it. Rename this key if it should be tailored separately.`"
+            >text differs</span>
+          </p>
 
           <!-- selected text preview (value of the highlight; still selectable) -->
           <p class="text-[11px] text-gray-500 truncate mt-0.5 cursor-text">{{ ph.selected_text }}</p>
@@ -411,6 +559,12 @@ async function onToggleType(key: string) {
             class="mt-1 text-[10px] text-teal-600/80 leading-snug"
           >
             Auto-filled with today's date (your local timezone) when you generate output.
+          </p>
+          <p
+            v-else-if="mirroredSensitive(ph.key, ph.type)"
+            class="mt-1 text-[10px] text-teal-600/80 leading-snug"
+          >
+            Filled with the RecruiterResume's value for {{ ph.key }}.
           </p>
           <input
             v-else-if="ph.type === 'sensitive'"
@@ -437,5 +591,14 @@ async function onToggleType(key: string) {
         </button>
       </li>
     </ul>
+    <!-- drag to make the list taller (never shorter than its default) -->
+    <div
+      class="group mt-1 flex h-2.5 cursor-ns-resize items-center justify-center"
+      title="Drag to resize the list (double-click to reset)"
+      @mousedown="startListDrag"
+      @dblclick="listMaxHeight = LIST_MIN_HEIGHT"
+    >
+      <div class="h-1 w-10 rounded-full bg-gray-700 transition-colors group-hover:bg-blue-500/70" />
+    </div>
   </div>
 </template>

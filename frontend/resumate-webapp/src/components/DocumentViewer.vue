@@ -3,13 +3,56 @@ import { ref, watch, nextTick, computed, onMounted, onUnmounted } from 'vue'
 import { useSessionStore } from '../stores/session'
 import { usePipelineStore } from '../stores/pipeline'
 import { sanitizeKey } from '../stores/session'
-import type { JinjaHazard, PlaceholderResponse } from '../api/client'
+import type { DocKind, JinjaHazard, PlaceholderResponse } from '../api/client'
 import { showFlash } from '../utils/flash'
 import { parseApiError } from '../utils/apiError'
 import ReplaceReportBanner from './ReplaceReportBanner.vue'
 
 const session = useSessionStore()
 const pipeline = usePipelineStore()
+
+/* ── document tabs (resume / ParseeResume / cover letter) ─────────── */
+const docTabs = computed(() => {
+  const tabs: { doc: DocKind; label: string; title: string }[] = []
+  if (session.isParseeSession) {
+    tabs.push(
+      { doc: 'resume', label: 'Recruiter', title: 'RecruiterResume: the copy a recruiter reads (tailored and page-fitted)' },
+      { doc: 'parsee', label: 'Parsee', title: 'ParseeResume: the copy the ATS parses (mirrors the RecruiterResume by key name)' },
+    )
+  } else {
+    tabs.push({ doc: 'resume', label: 'Resume', title: 'Resume' })
+  }
+  if (session.hasCoverLetterUpload) tabs.push({ doc: 'cover_letter', label: 'Cover Letter', title: 'Cover letter' })
+  return tabs
+})
+
+/* ── replace the ParseeResume file, keeping placeholders ────────────── */
+const parseeReplaceInput = ref<HTMLInputElement | null>(null)
+const replacingParsee = ref(false)
+
+async function onReplaceParsee(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || replacingParsee.value) return
+  replacingParsee.value = true
+  try {
+    const report = await session.replaceFile('parsee', file)
+    if (report) {
+      const left = report.counts.detached
+      showFlash(
+        left
+          ? `ParseeResume replaced. ${left} placeholder${left === 1 ? '' : 's'} need${left === 1 ? 's' : ''} re-marking.`
+          : 'ParseeResume replaced. All placeholders carried over.',
+        left ? 'warning' : 'info',
+      )
+    }
+  } catch (err: unknown) {
+    showFlash(`Replace failed: ${parseApiError(err).message}`, 'error')
+  } finally {
+    replacingParsee.value = false
+  }
+}
 
 /** How-to-use right pane: default expanded; slides off to the right when minimized. */
 // KNOB ui.how_to_use.open: How-to-use panel expanded on first load
@@ -915,41 +958,52 @@ watch(
          The switcher sits OUTSIDE the scroll container so the scrollbar starts
          at its bottom edge instead of running up to the navbar. -->
     <div class="flex min-w-0 flex-1 flex-col">
-    <!-- document bar: resume ⇄ cover letter tabs (once a cover letter is
-         uploaded), the file name, and the Help button when the pane is minimized -->
+    <!-- document bar: document tabs (Resume / Recruiter + Parsee in a Parsee
+         session, Cover Letter once uploaded), the file name, Replace for the
+         ParseeResume, and the Help button when the pane is minimized -->
     <div
       v-if="session.hasSession"
       class="z-40 flex flex-shrink-0 items-center gap-1 px-4 pt-2 pb-1.5 bg-gray-900/95 backdrop-blur border-b border-gray-800"
     >
-      <template v-if="session.hasCoverLetterUpload">
-      <button
-        class="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-1 rounded transition-colors"
-        :class="!session.viewingCoverLetter
-          ? 'bg-gray-700 text-gray-200'
-          : 'text-gray-500 hover:text-gray-300'"
-        @click="session.activeDoc = 'resume'"
-      >
-        Resume
-      </button>
-      <button
-        class="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-1 rounded transition-colors"
-        :class="session.viewingCoverLetter
-          ? 'bg-gray-700 text-gray-200'
-          : 'text-gray-500 hover:text-gray-300'"
-        @click="session.activeDoc = 'cover_letter'"
-      >
-        Cover Letter
-      </button>
+      <template v-if="docTabs.length > 1">
+        <button
+          v-for="tab in docTabs"
+          :key="tab.doc"
+          class="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-1 rounded transition-colors"
+          :class="session.activeDoc === tab.doc
+            ? 'bg-gray-700 text-gray-200'
+            : 'text-gray-500 hover:text-gray-300'"
+          :title="tab.title"
+          @click="session.activeDoc = tab.doc"
+        >
+          {{ tab.label }}
+        </button>
       </template>
       <!-- py-1 matches the tab buttons so the bar keeps one height either way -->
       <span
         class="min-w-0 truncate py-1 text-[10px] text-gray-600"
-        :class="session.hasCoverLetterUpload ? 'ml-2' : ''"
+        :class="docTabs.length > 1 ? 'ml-2' : ''"
       >
-        {{ session.viewingCoverLetter
-          ? session.coverLetter?.original_filename
-          : session.originalFilename }}
+        {{ session.activeFilename }}
       </span>
+      <template v-if="session.viewingParsee">
+        <button
+          type="button"
+          class="ml-1 flex-shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[10px] text-gray-400 hover:bg-gray-800 hover:text-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
+          :disabled="pipeline.isRunning || replacingParsee"
+          :title="pipeline.isRunning
+            ? 'Wait for the run to finish'
+            : 'Swap in an edited copy of the ParseeResume (.docx); placeholders carry over where the text still matches'"
+          @click="parseeReplaceInput?.click()"
+        >{{ replacingParsee ? 'Replacing…' : 'Replace file…' }}</button>
+        <input
+          ref="parseeReplaceInput"
+          type="file"
+          class="hidden"
+          accept=".docx"
+          @change="onReplaceParsee"
+        />
+      </template>
       <!-- expand the minimized help pane; lives here (not floating over the
            document) so it never covers the document's scrollbar -->
       <button

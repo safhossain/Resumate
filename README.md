@@ -94,6 +94,10 @@ For voice and style, the app reads `backend/resources/cover_letter_voice.md` on 
 
 In a DOCX cover-letter requirement table, a contiguous block of rows with one tailor placeholder per cell becomes a variable-length row list. The model can write as many or as few rows as needed, preserving the template's row formatting. Other tables retain the existing guarded add/delete/edit actions. The letter's Changes and Diff views show its summaries, table changes and check notes.
 
+#### Two files for ATS autofill (ParseeResume sessions)
+
+Some ATSs, such as Workday's "Autofill with Resume", parse only the first file you upload. Tick **Two files (Recruiter + Parsee)** under the upload box and give two `.docx` files: the **RecruiterResume** people read, and the **ParseeResume** the parser reads (no page limit; it can hold extra sections, parser-friendly wording and more bullets). Each tailor run then makes both files. A ParseeResume placeholder with the same key name as a RecruiterResume one **mirrors** it: it takes the RecruiterResume's first tailored value (before page fitting), and a bullet the first pass removed is removed there too. Marking the same text in the ParseeResume suggests the matching key, and **Auto-place mirrors** (in the ParseeResume's Placeholders section) replaces all its placeholders with mirrors of the RecruiterResume's, placed approximately where similar text is found, for you to adjust. Tailor-type placeholders that exist only in the ParseeResume are written by one follow-up call that sees the rest of the ParseeResume as read-only, so the two files tell the same story. It may remove one of those bullets when it doesn't fit the posting (only a standalone bullet line, typed "* " bullets included, and never the last bullet of a job or project); the ParseeResume tab lists what it removed. Sensitive values are filled in locally and never sent. A mirror that is tailor in one file and sensitive in the other blocks Tailor. Manual retries change the RecruiterResume only. The Output panel's **ParseeResume** tab has its download, summary, diff and **Regenerate ParseeResume** (for example after the follow-up call failed). Cover letters use the RecruiterResume; Auto-Generate Cover Letter starts off in these sessions. Existing sessions cannot be converted. Design: [docs/PARSEE_RESUME.md](docs/PARSEE_RESUME.md).
+
 Tailoring, page-limit retries and cover-letter generation run in the background, so you can keep editing placeholders while they work. While a run is going, its button turns into a red **Cancel** with the elapsed time. Cancelling frees the UI right away; the request already sent to the LLM still finishes (and is billed), but its result is thrown away. When that late reply arrives, a short popup next to the mute button says it was ignored. A run always uses your placeholders as they were when you clicked, so edits made meanwhile apply to the next run. If you reload the page or switch sessions mid-run, the run keeps going and the app picks it back up when you reopen that session.
 
 The webapp plays the iPhone sound when a resume is ready, including after a manual retry, and the Samsung sound when a cover letter is ready.
@@ -189,11 +193,13 @@ python scripts/pipeline_smoke.py
 python scripts/check_visual_line_targets.py
 python scripts/check_resume_entries.py
 python scripts/check_page_fit_policy.py
+python scripts/check_parsee_session.py
 node --test scripts/check_frontend_persistence.cjs
 python scripts/knobs.py --check
 ```
 
 The pipeline smoke check uses synthetic documents and a fake LLM by default.
+The ParseeResume check does too, in a temporary folder.
 The three page-fit checks exercise observed line targets, template-derived
 removal safety, edit planning, the verify loop and undo policy with synthetic
 inputs; the line-target check also renders a synthetic DOCX through LibreOffice
@@ -212,5 +218,6 @@ for results and coverage limits.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): LLM pipelines, API, sessions, runs, offset contract.
 - [docs/PAGE_FITTING.md](docs/PAGE_FITTING.md): page limits, page-fit retries, layout analysis.
 - [docs/UI.md](docs/UI.md): webapp panels and interactions.
+- [docs/PARSEE_RESUME.md](docs/PARSEE_RESUME.md): RecruiterResume + ParseeResume sessions.
 - [docs/STATUS.md](docs/STATUS.md): known issues, decisions, to-dos, CLI flags.
 - [docs/KNOBS.md](docs/KNOBS.md) and [docs/RECIPES.md](docs/RECIPES.md): settings and multi-file changes.
