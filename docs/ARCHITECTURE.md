@@ -100,6 +100,12 @@ cover letters), `backend/outputs/`,
 - `ask(model, prompt, system, effort)` / `ask_json(..., schema, ...)` are
   the only entry points. Effort is passed per call through a context
   variable, so handlers keep fixed signatures.
+- Both go through `_call`, which reads two environment variables on every
+  call: `RESUMATE_LLM_MODE` (`real`, `fake` or `replay:<trace.jsonl>`,
+  answered by `llm_integration/sandbox_llm.py`) and
+  `RESUMATE_ALLOWED_PROVIDERS` (real calls to any other provider raise;
+  `/models` hides their models). It also records the call in the current
+  run's trace. See `docs/TESTING.md`.
 
 ## Resume pipeline
 
@@ -395,6 +401,12 @@ UI polls `GET /runs/{id}`.
 - **Cancel**: frees the session at once; the thread exits at its next
   checkpoint and its folder is deleted. `RunCancelled` is a `BaseException`,
   so `except Exception` never swallows it. Threads are never killed.
+- **Trace**: `_worker` opens `<sessions>/<sid>/traces/<run_id>.jsonl`
+  (`backend/run_trace.py`, a context variable, copied into the ParseeResume
+  helper thread). The gateway writes one line per LLM call (stage, model,
+  mode, prompt and reply as sent); `_page_fit_edit` writes the plan, page
+  counts, undo trials and key-word repair. It is kept when a run fails or is
+  cancelled. Read with `scripts/trace.py`.
 - Output records carry `run_id`, `run_dir`, `template_path`,
   `placeholders_snapshot`; retries and cover letters use those, not the live
   session. Run state is in memory: an API restart (including `--reload`)

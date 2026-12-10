@@ -6,6 +6,24 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "dev", "--prefix", "frontend/resumate-webapp"],
       "port": 5173
+    },
+    {
+      "name": "sandbox-api",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["scripts/sandbox.py", "api"],
+      "port": 8001
+    },
+    {
+      "name": "sandbox-api-deepseek",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["scripts/sandbox.py", "api", "--llm", "deepseek"],
+      "port": 8001
+    },
+    {
+      "name": "sandbox-ui",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["scripts/sandbox.py", "ui"],
+      "port": 5190
     }
   ]
 }

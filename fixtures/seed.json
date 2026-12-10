@@ -1,0 +1,639 @@
+{
+  "_comment": "Read by scripts/sandbox.py seed. 'occurrence' picks the n-th match (default 1).",
+  "posting": "posting.txt",
+  "sessions": [
+    {
+      "name": "Sandbox DOCX (overflows after tailoring)",
+      "file": "resume_overflow.docx",
+      "acc": "acc.md",
+      "placeholders": [
+        {
+          "key": "name_0",
+          "type": "sensitive",
+          "text": "Jordan Avery"
+        },
+        {
+          "key": "phone_0",
+          "type": "sensitive",
+          "text": "(555) 010-0142"
+        },
+        {
+          "key": "email_0",
+          "type": "sensitive",
+          "text": "jordan.avery@example.com"
+        },
+        {
+          "key": "linkedin_url",
+          "type": "sensitive",
+          "text": "linkedin.com/in/jordan-avery-example"
+        },
+        {
+          "key": "summary",
+          "type": "tailor",
+          "text": "Backend engineer with seven years of experience building reliable services, data pipelines and internal tools for logistics and healthcare teams."
+        },
+        {
+          "key": "skills_languages",
+          "type": "tailor",
+          "text": "Python, TypeScript, SQL, Go, Bash"
+        },
+        {
+          "key": "skills_tools",
+          "type": "tailor",
+          "text": "PostgreSQL, Redis, Kafka, Docker, Kubernetes, AWS, Terraform, GitHub Actions"
+        },
+        {
+          "key": "job1_role",
+          "type": "tailor",
+          "text": "Senior Software Engineer"
+        },
+        {
+          "key": "job1_b1",
+          "type": "tailor",
+          "text": "Led the redesign of the shipment tracking service in Python and PostgreSQL, cutting p95 API latency from 900 ms to 180 ms for 40 internal and partner integrations."
+        },
+        {
+          "key": "job1_b2",
+          "type": "tailor",
+          "text": "Built a Kafka event pipeline that replaced nightly batch jobs, giving dispatchers real-time delivery status and removing about 30 manual status checks per day."
+        },
+        {
+          "key": "job1_b3",
+          "type": "tailor",
+          "text": "Introduced contract tests and staged rollouts in GitHub Actions, reducing production incidents caused by deployments by roughly half over two quarters."
+        },
+        {
+          "key": "job1_b4",
+          "type": "tailor",
+          "text": "Mentored three engineers through design reviews and pairing, and wrote the team's on-call runbook used during weekly incident rotations."
+        },
+        {
+          "key": "job2_b1",
+          "type": "tailor",
+          "text": "Developed HIPAA-compliant REST APIs in Go for appointment scheduling used by 120 clinics, with audit logging and role-based access control."
+        },
+        {
+          "key": "job2_b2",
+          "type": "tailor",
+          "text": "Migrated a legacy cron-based reporting system to containerized jobs on Kubernetes, making monthly compliance reports reproducible and cutting runtime from 6 hours to 40 minutes."
+        },
+        {
+          "key": "job2_b3",
+          "type": "tailor",
+          "text": "Partnered with product and clinical staff to define data models for patient intake, reducing duplicate records through validation rules at the API boundary."
+        },
+        {
+          "key": "job2_b4",
+          "type": "tailor",
+          "text": "Automated infrastructure provisioning with Terraform modules for staging and production, replacing hand-built environments."
+        },
+        {
+          "key": "job3_b1",
+          "type": "tailor",
+          "text": "Maintained TypeScript and Node.js services behind the studio's asset management portal, fixing performance issues in file upload and search."
+        },
+        {
+          "key": "job3_b2",
+          "type": "tailor",
+          "text": "Wrote SQL reports and Bash tooling that helped producers track asset review status across five concurrent projects."
+        },
+        {
+          "key": "job3_b3",
+          "type": "tailor",
+          "text": "Added end-to-end tests for the upload workflow, catching regressions before weekly releases to artists and producers."
+        },
+        {
+          "key": "proj1_b1",
+          "type": "tailor",
+          "text": "Built a route optimization service in Python using OR-Tools that plans multi-stop deliveries for small fleets, with a REST API and a React map view."
+        },
+        {
+          "key": "proj1_b2",
+          "type": "tailor",
+          "text": "Packaged it with Docker Compose and documented deployment, and it is used by two local courier businesses for daily routing."
+        }
+      ],
+      "cover_letter": {
+        "file": "cover_letter.docx",
+        "placeholders": [
+          {
+            "key": "name_0",
+            "type": "sensitive",
+            "text": "Jordan Avery",
+            "occurrence": 1
+          },
+          {
+            "key": "date_0",
+            "type": "sensitive",
+            "text": "December 10, 2026"
+          },
+          {
+            "key": "cl_opening",
+            "type": "tailor",
+            "text": "I am applying for the Senior Backend Engineer role at Acme Freight Systems. I have spent the last seven years building backend services for logistics and healthcare teams."
+          },
+          {
+            "key": "cl_closing",
+            "type": "tailor",
+            "text": "I would welcome the chance to talk about how my experience with event-driven systems could help your platform team. Thank you for your time."
+          },
+          {
+            "key": "name_1",
+            "type": "sensitive",
+            "text": "Jordan Avery",
+            "occurrence": 2
+          },
+          {
+            "key": "req_1",
+            "type": "tailor",
+            "text": "Production experience with Python services"
+          },
+          {
+            "key": "evi_1",
+            "type": "tailor",
+            "text": "Seven years building and running Python APIs"
+          },
+          {
+            "key": "req_2",
+            "type": "tailor",
+            "text": "Event streaming with Kafka"
+          },
+          {
+            "key": "evi_2",
+            "type": "tailor",
+            "text": "Replaced nightly batch jobs with a Kafka pipeline"
+          },
+          {
+            "key": "req_3",
+            "type": "tailor",
+            "text": "Cloud infrastructure as code"
+          },
+          {
+            "key": "evi_3",
+            "type": "tailor",
+            "text": "Wrote Terraform modules for staging and production"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Sandbox TeX",
+      "file": "resume.tex",
+      "acc": "acc.md",
+      "placeholders": [
+        {
+          "key": "name_0",
+          "type": "sensitive",
+          "text": "Jordan Avery"
+        },
+        {
+          "key": "phone_0",
+          "type": "sensitive",
+          "text": "(555) 010-0142"
+        },
+        {
+          "key": "email_0",
+          "type": "sensitive",
+          "text": "jordan.avery@example.com"
+        },
+        {
+          "key": "linkedin_url",
+          "type": "sensitive",
+          "text": "linkedin.com/in/jordan-avery-example"
+        },
+        {
+          "key": "summary",
+          "type": "tailor",
+          "text": "Backend engineer with seven years of experience building reliable services, data pipelines and internal tools for logistics and healthcare teams."
+        },
+        {
+          "key": "skills_languages",
+          "type": "tailor",
+          "text": "Python, TypeScript, SQL, Go, Bash"
+        },
+        {
+          "key": "skills_tools",
+          "type": "tailor",
+          "text": "PostgreSQL, Redis, Kafka, Docker, Kubernetes, AWS, Terraform, GitHub Actions"
+        },
+        {
+          "key": "job1_role",
+          "type": "tailor",
+          "text": "Senior Software Engineer"
+        },
+        {
+          "key": "job1_b1",
+          "type": "tailor",
+          "text": "Led the redesign of the shipment tracking service in Python and PostgreSQL, cutting p95 API latency from 900 ms to 180 ms for 40 internal and partner integrations."
+        },
+        {
+          "key": "job1_b2",
+          "type": "tailor",
+          "text": "Built a Kafka event pipeline that replaced nightly batch jobs, giving dispatchers real-time delivery status and removing about 30 manual status checks per day."
+        },
+        {
+          "key": "job1_b3",
+          "type": "tailor",
+          "text": "Introduced contract tests and staged rollouts in GitHub Actions, reducing production incidents caused by deployments by roughly half over two quarters."
+        },
+        {
+          "key": "job1_b4",
+          "type": "tailor",
+          "text": "Mentored three engineers through design reviews and pairing, and wrote the team's on-call runbook used during weekly incident rotations."
+        },
+        {
+          "key": "job2_b1",
+          "type": "tailor",
+          "text": "Developed HIPAA-compliant REST APIs in Go for appointment scheduling used by 120 clinics, with audit logging and role-based access control."
+        },
+        {
+          "key": "job2_b2",
+          "type": "tailor",
+          "text": "Migrated a legacy cron-based reporting system to containerized jobs on Kubernetes, making monthly compliance reports reproducible and cutting runtime from 6 hours to 40 minutes."
+        },
+        {
+          "key": "job2_b3",
+          "type": "tailor",
+          "text": "Partnered with product and clinical staff to define data models for patient intake, reducing duplicate records through validation rules at the API boundary."
+        },
+        {
+          "key": "job2_b4",
+          "type": "tailor",
+          "text": "Automated infrastructure provisioning with Terraform modules for staging and production, replacing hand-built environments."
+        },
+        {
+          "key": "job3_b1",
+          "type": "tailor",
+          "text": "Maintained TypeScript and Node.js services behind the studio's asset management portal, fixing performance issues in file upload and search."
+        },
+        {
+          "key": "job3_b2",
+          "type": "tailor",
+          "text": "Wrote SQL reports and Bash tooling that helped producers track asset review status across five concurrent projects."
+        },
+        {
+          "key": "job3_b3",
+          "type": "tailor",
+          "text": "Added end-to-end tests for the upload workflow, catching regressions before weekly releases to artists and producers."
+        },
+        {
+          "key": "proj1_b1",
+          "type": "tailor",
+          "text": "Built a route optimization service in Python using OR-Tools that plans multi-stop deliveries for small fleets, with a REST API and a React map view."
+        },
+        {
+          "key": "proj1_b2",
+          "type": "tailor",
+          "text": "Packaged it with Docker Compose and documented deployment, and it is used by two local courier businesses for daily routing."
+        }
+      ]
+    },
+    {
+      "name": "Sandbox TXT",
+      "file": "resume.txt",
+      "acc": "acc.md",
+      "placeholders": [
+        {
+          "key": "name_0",
+          "type": "sensitive",
+          "text": "Jordan Avery"
+        },
+        {
+          "key": "phone_0",
+          "type": "sensitive",
+          "text": "(555) 010-0142"
+        },
+        {
+          "key": "email_0",
+          "type": "sensitive",
+          "text": "jordan.avery@example.com"
+        },
+        {
+          "key": "linkedin_url",
+          "type": "sensitive",
+          "text": "linkedin.com/in/jordan-avery-example"
+        },
+        {
+          "key": "summary",
+          "type": "tailor",
+          "text": "Backend engineer with seven years of experience building reliable services, data pipelines and internal tools for logistics and healthcare teams."
+        },
+        {
+          "key": "skills_languages",
+          "type": "tailor",
+          "text": "Python, TypeScript, SQL, Go, Bash"
+        },
+        {
+          "key": "skills_tools",
+          "type": "tailor",
+          "text": "PostgreSQL, Redis, Kafka, Docker, Kubernetes, AWS, Terraform, GitHub Actions"
+        },
+        {
+          "key": "job1_role",
+          "type": "tailor",
+          "text": "Senior Software Engineer"
+        },
+        {
+          "key": "job1_b1",
+          "type": "tailor",
+          "text": "Led the redesign of the shipment tracking service in Python and PostgreSQL, cutting p95 API latency from 900 ms to 180 ms for 40 internal and partner integrations."
+        },
+        {
+          "key": "job1_b2",
+          "type": "tailor",
+          "text": "Built a Kafka event pipeline that replaced nightly batch jobs, giving dispatchers real-time delivery status and removing about 30 manual status checks per day."
+        },
+        {
+          "key": "job1_b3",
+          "type": "tailor",
+          "text": "Introduced contract tests and staged rollouts in GitHub Actions, reducing production incidents caused by deployments by roughly half over two quarters."
+        },
+        {
+          "key": "job1_b4",
+          "type": "tailor",
+          "text": "Mentored three engineers through design reviews and pairing, and wrote the team's on-call runbook used during weekly incident rotations."
+        },
+        {
+          "key": "job2_b1",
+          "type": "tailor",
+          "text": "Developed HIPAA-compliant REST APIs in Go for appointment scheduling used by 120 clinics, with audit logging and role-based access control."
+        },
+        {
+          "key": "job2_b2",
+          "type": "tailor",
+          "text": "Migrated a legacy cron-based reporting system to containerized jobs on Kubernetes, making monthly compliance reports reproducible and cutting runtime from 6 hours to 40 minutes."
+        },
+        {
+          "key": "job2_b3",
+          "type": "tailor",
+          "text": "Partnered with product and clinical staff to define data models for patient intake, reducing duplicate records through validation rules at the API boundary."
+        },
+        {
+          "key": "job2_b4",
+          "type": "tailor",
+          "text": "Automated infrastructure provisioning with Terraform modules for staging and production, replacing hand-built environments."
+        },
+        {
+          "key": "job3_b1",
+          "type": "tailor",
+          "text": "Maintained TypeScript and Node.js services behind the studio's asset management portal, fixing performance issues in file upload and search."
+        },
+        {
+          "key": "job3_b2",
+          "type": "tailor",
+          "text": "Wrote SQL reports and Bash tooling that helped producers track asset review status across five concurrent projects."
+        },
+        {
+          "key": "job3_b3",
+          "type": "tailor",
+          "text": "Added end-to-end tests for the upload workflow, catching regressions before weekly releases to artists and producers."
+        },
+        {
+          "key": "proj1_b1",
+          "type": "tailor",
+          "text": "Built a route optimization service in Python using OR-Tools that plans multi-stop deliveries for small fleets, with a REST API and a React map view."
+        },
+        {
+          "key": "proj1_b2",
+          "type": "tailor",
+          "text": "Packaged it with Docker Compose and documented deployment, and it is used by two local courier businesses for daily routing."
+        }
+      ]
+    },
+    {
+      "name": "Sandbox Parsee pair",
+      "file": "resume_overflow.docx",
+      "parsee_file": "parsee_resume.docx",
+      "acc": "acc.md",
+      "placeholders": [
+        {
+          "key": "name_0",
+          "type": "sensitive",
+          "text": "Jordan Avery"
+        },
+        {
+          "key": "phone_0",
+          "type": "sensitive",
+          "text": "(555) 010-0142"
+        },
+        {
+          "key": "email_0",
+          "type": "sensitive",
+          "text": "jordan.avery@example.com"
+        },
+        {
+          "key": "linkedin_url",
+          "type": "sensitive",
+          "text": "linkedin.com/in/jordan-avery-example"
+        },
+        {
+          "key": "summary",
+          "type": "tailor",
+          "text": "Backend engineer with seven years of experience building reliable services, data pipelines and internal tools for logistics and healthcare teams."
+        },
+        {
+          "key": "skills_languages",
+          "type": "tailor",
+          "text": "Python, TypeScript, SQL, Go, Bash"
+        },
+        {
+          "key": "skills_tools",
+          "type": "tailor",
+          "text": "PostgreSQL, Redis, Kafka, Docker, Kubernetes, AWS, Terraform, GitHub Actions"
+        },
+        {
+          "key": "job1_role",
+          "type": "tailor",
+          "text": "Senior Software Engineer"
+        },
+        {
+          "key": "job1_b1",
+          "type": "tailor",
+          "text": "Led the redesign of the shipment tracking service in Python and PostgreSQL, cutting p95 API latency from 900 ms to 180 ms for 40 internal and partner integrations."
+        },
+        {
+          "key": "job1_b2",
+          "type": "tailor",
+          "text": "Built a Kafka event pipeline that replaced nightly batch jobs, giving dispatchers real-time delivery status and removing about 30 manual status checks per day."
+        },
+        {
+          "key": "job1_b3",
+          "type": "tailor",
+          "text": "Introduced contract tests and staged rollouts in GitHub Actions, reducing production incidents caused by deployments by roughly half over two quarters."
+        },
+        {
+          "key": "job1_b4",
+          "type": "tailor",
+          "text": "Mentored three engineers through design reviews and pairing, and wrote the team's on-call runbook used during weekly incident rotations."
+        },
+        {
+          "key": "job2_b1",
+          "type": "tailor",
+          "text": "Developed HIPAA-compliant REST APIs in Go for appointment scheduling used by 120 clinics, with audit logging and role-based access control."
+        },
+        {
+          "key": "job2_b2",
+          "type": "tailor",
+          "text": "Migrated a legacy cron-based reporting system to containerized jobs on Kubernetes, making monthly compliance reports reproducible and cutting runtime from 6 hours to 40 minutes."
+        },
+        {
+          "key": "job2_b3",
+          "type": "tailor",
+          "text": "Partnered with product and clinical staff to define data models for patient intake, reducing duplicate records through validation rules at the API boundary."
+        },
+        {
+          "key": "job2_b4",
+          "type": "tailor",
+          "text": "Automated infrastructure provisioning with Terraform modules for staging and production, replacing hand-built environments."
+        },
+        {
+          "key": "job3_b1",
+          "type": "tailor",
+          "text": "Maintained TypeScript and Node.js services behind the studio's asset management portal, fixing performance issues in file upload and search."
+        },
+        {
+          "key": "job3_b2",
+          "type": "tailor",
+          "text": "Wrote SQL reports and Bash tooling that helped producers track asset review status across five concurrent projects."
+        },
+        {
+          "key": "job3_b3",
+          "type": "tailor",
+          "text": "Added end-to-end tests for the upload workflow, catching regressions before weekly releases to artists and producers."
+        },
+        {
+          "key": "proj1_b1",
+          "type": "tailor",
+          "text": "Built a route optimization service in Python using OR-Tools that plans multi-stop deliveries for small fleets, with a REST API and a React map view."
+        },
+        {
+          "key": "proj1_b2",
+          "type": "tailor",
+          "text": "Packaged it with Docker Compose and documented deployment, and it is used by two local courier businesses for daily routing."
+        }
+      ],
+      "parsee_placeholders": [
+        {
+          "key": "name_0",
+          "type": "sensitive",
+          "text": "Jordan Avery"
+        },
+        {
+          "key": "phone_0",
+          "type": "sensitive",
+          "text": "(555) 010-0142"
+        },
+        {
+          "key": "email_0",
+          "type": "sensitive",
+          "text": "jordan.avery@example.com"
+        },
+        {
+          "key": "linkedin_url",
+          "type": "sensitive",
+          "text": "linkedin.com/in/jordan-avery-example"
+        },
+        {
+          "key": "summary",
+          "type": "tailor",
+          "text": "Backend engineer with seven years of experience building reliable services, data pipelines and internal tools for logistics and healthcare teams."
+        },
+        {
+          "key": "skills_languages",
+          "type": "tailor",
+          "text": "Python, TypeScript, SQL, Go, Bash"
+        },
+        {
+          "key": "skills_tools",
+          "type": "tailor",
+          "text": "PostgreSQL, Redis, Kafka, Docker, Kubernetes, AWS, Terraform, GitHub Actions"
+        },
+        {
+          "key": "job1_role",
+          "type": "tailor",
+          "text": "Senior Software Engineer"
+        },
+        {
+          "key": "job1_b1",
+          "type": "tailor",
+          "text": "Led the redesign of the shipment tracking service in Python and PostgreSQL, cutting p95 API latency from 900 ms to 180 ms for 40 internal and partner integrations."
+        },
+        {
+          "key": "job1_b2",
+          "type": "tailor",
+          "text": "Built a Kafka event pipeline that replaced nightly batch jobs, giving dispatchers real-time delivery status and removing about 30 manual status checks per day."
+        },
+        {
+          "key": "job1_b3",
+          "type": "tailor",
+          "text": "Introduced contract tests and staged rollouts in GitHub Actions, reducing production incidents caused by deployments by roughly half over two quarters."
+        },
+        {
+          "key": "job1_b4",
+          "type": "tailor",
+          "text": "Mentored three engineers through design reviews and pairing, and wrote the team's on-call runbook used during weekly incident rotations."
+        },
+        {
+          "key": "job2_b1",
+          "type": "tailor",
+          "text": "Developed HIPAA-compliant REST APIs in Go for appointment scheduling used by 120 clinics, with audit logging and role-based access control."
+        },
+        {
+          "key": "job2_b2",
+          "type": "tailor",
+          "text": "Migrated a legacy cron-based reporting system to containerized jobs on Kubernetes, making monthly compliance reports reproducible and cutting runtime from 6 hours to 40 minutes."
+        },
+        {
+          "key": "job2_b3",
+          "type": "tailor",
+          "text": "Partnered with product and clinical staff to define data models for patient intake, reducing duplicate records through validation rules at the API boundary."
+        },
+        {
+          "key": "job2_b4",
+          "type": "tailor",
+          "text": "Automated infrastructure provisioning with Terraform modules for staging and production, replacing hand-built environments."
+        },
+        {
+          "key": "job3_b1",
+          "type": "tailor",
+          "text": "Maintained TypeScript and Node.js services behind the studio's asset management portal, fixing performance issues in file upload and search."
+        },
+        {
+          "key": "job3_b2",
+          "type": "tailor",
+          "text": "Wrote SQL reports and Bash tooling that helped producers track asset review status across five concurrent projects."
+        },
+        {
+          "key": "job3_b3",
+          "type": "tailor",
+          "text": "Added end-to-end tests for the upload workflow, catching regressions before weekly releases to artists and producers."
+        },
+        {
+          "key": "proj1_b1",
+          "type": "tailor",
+          "text": "Built a route optimization service in Python using OR-Tools that plans multi-stop deliveries for small fleets, with a REST API and a React map view."
+        },
+        {
+          "key": "proj1_b2",
+          "type": "tailor",
+          "text": "Packaged it with Docker Compose and documented deployment, and it is used by two local courier businesses for daily routing."
+        },
+        {
+          "key": "job1_b5",
+          "type": "tailor",
+          "text": "Ran quarterly reliability reviews with operations leads, turning incident findings into a prioritized backlog of platform fixes."
+        },
+        {
+          "key": "ta_b1",
+          "type": "tailor",
+          "text": "Led weekly lab sections for an introductory data structures course of 60 students."
+        },
+        {
+          "key": "ta_b2",
+          "type": "tailor",
+          "text": "Built autograder scripts in Python that gave students feedback on assignments within minutes."
+        }
+      ]
+    }
+  ]
+}

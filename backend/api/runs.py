@@ -225,8 +225,24 @@ def _finish_locked(rec: RunRecord, status: str) -> None:
         del _ACTIVE[rec.session_id]
 
 
+def _open_trace(rec: RunRecord):
+    """Start this run's trace (``<sessions>/<sid>/traces/<run_id>.jsonl``).
+    Each line carries the run's current stage label."""
+    from backend import run_trace
+
+    from . import session_store
+
+    path = session_store.SESSIONS_DIR / rec.session_id / "traces" / f"{rec.run_id}.jsonl"
+    trace = run_trace.Trace(path, context=lambda: {"run_stage": rec.stage})
+    trace.write({"event": "run_start", "kind": rec.kind, "run_id": rec.run_id,
+                 "session_id": rec.session_id,
+                 "started_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(rec.created_at))})
+    return trace, run_trace.start(trace)
+
+
 def _worker(rec: RunRecord, fn: Callable[[RunContext], Any]) -> None:
     ctx = RunContext(rec)
+    trace, trace_token = _open_trace(rec)
     try:
         result = fn(ctx)
         if hasattr(result, "model_dump"):
@@ -259,6 +275,10 @@ def _worker(rec: RunRecord, fn: Callable[[RunContext], Any]) -> None:
         if rec.status == "failed":
             print(f"RUN FAILED [{rec.session_id}/{rec.run_id}] {rec.kind}: {message}")
     finally:
+        trace.write({"event": "run_end", "status": rec.status, "error": rec.error,
+                     "error_code": rec.error_code, "llm_replies": rec.llm_replies})
+        from backend import run_trace
+        run_trace.stop(trace_token)
         with _LOCK:
             rec.thread_alive = False
             discard = rec.status in ("cancelled", "failed")

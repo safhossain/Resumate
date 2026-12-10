@@ -27,6 +27,7 @@ the stored first-pass values.
 from __future__ import annotations
 
 import re
+import contextvars
 import threading
 from pathlib import Path
 from typing import Any, Callable
@@ -128,7 +129,9 @@ class _Background:
     def __init__(self, fn: Callable[[], Any]):
         self._value: Any = None
         self._error: BaseException | None = None
-        self._thread = threading.Thread(target=self._run, args=(fn,), daemon=True,
+        # Copy the run thread's context so the call lands in the run's trace.
+        context = contextvars.copy_context()
+        self._thread = threading.Thread(target=context.run, args=(self._run, fn), daemon=True,
                                         name="parsee-fill")
         self._thread.start()
 

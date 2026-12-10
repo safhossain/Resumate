@@ -1,0 +1,37 @@
+Senior Backend Engineer
+
+About Acme Freight Systems
+Acme Freight Systems builds the software that mid-size carriers use to plan, dispatch and track
+freight across North America. Our platform team owns the services behind real-time shipment
+visibility, carrier integrations and billing. We are a remote-first team of 40 engineers.
+
+What you will do
+- Design, build and operate Python services that process millions of shipment events per day.
+- Own event streaming infrastructure built on Kafka and PostgreSQL.
+- Improve reliability through observability, staged rollouts and clear incident practices.
+- Work with product managers and operations leads to turn customer problems into technical plans.
+- Mentor engineers through code review, design review and pairing.
+
+What we are looking for
+- 5+ years building backend services in Python or Go.
+- Experience with Kafka or a similar event streaming platform.
+- Strong SQL and PostgreSQL skills, including schema design and query tuning.
+- Experience running services on Kubernetes in AWS, with infrastructure as code (Terraform).
+- Comfort owning services in production, including on-call.
+
+Nice to have
+- Logistics, supply chain or transportation domain experience.
+- Experience with route optimization or geospatial data.
+
+Compensation and benefits
+The salary range for this role is $150,000 - $185,000 per year plus equity. We offer medical,
+dental and vision insurance, a 401(k) match, 20 days of vacation and a home office stipend.
+
+Equal opportunity
+Acme Freight Systems is an equal opportunity employer. We welcome applicants of all
+backgrounds and do not discriminate on the basis of race, religion, gender, sexual orientation,
+age, disability or veteran status. If you need an accommodation during the hiring process,
+please contact our recruiting team.
+
+How to apply
+Submit your resume through our careers page. Only shortlisted candidates will be contacted.

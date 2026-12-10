@@ -39,6 +39,14 @@ runs; the UI reports the run as lost.
 
 ## Decisions
 
+- **Testing sandbox (2026-12-10).** Agents verify work end to end with
+  `scripts/check_all.py`, the sandbox (`scripts/sandbox.py`: the real app on
+  `sandbox/data` with fixtures from `fixtures/`), fake / replay LLM modes and
+  per-run traces. Owner's rules: real provider calls from agents go to
+  DeepSeek only (enforced in the sandbox by `RESUMATE_ALLOWED_PROVIDERS`);
+  real sessions may be opened, preferably copied into the sandbox. See
+  `docs/TESTING.md`.
+
 - **ParseeResume sessions (2026-12-09).** For ATSs that parse only the first
   upload (Workday autofill), a session type chosen at upload holds two DOCX
   templates: a RecruiterResume (tailored and page-fitted as usual) and a

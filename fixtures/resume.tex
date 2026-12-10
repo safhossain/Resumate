@@ -1,0 +1,55 @@
+\documentclass[10pt]{article}
+\usepackage[margin=0.6in]{geometry}
+\usepackage{enumitem}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\newcommand{\resumeItem}[1]{\item\small{#1}}
+\newcommand{\resumeItemListStart}{\begin{itemize}[leftmargin=0.15in,itemsep=1pt,topsep=1pt]}
+\newcommand{\resumeItemListEnd}{\end{itemize}}
+\newcommand{\resumeSection}[1]{\vspace{4pt}\textbf{\large #1}\par\hrule\vspace{2pt}}
+
+\begin{document}
+
+\begin{center}
+{\LARGE \textbf{Jordan Avery}}\\
+Springfield, OH $|$ (555) 010-0142 $|$ jordan.avery@example.com $|$ linkedin.com/in/jordan-avery-example
+\end{center}
+
+\resumeSection{Summary}
+Backend engineer with seven years of experience building reliable services, data pipelines and internal tools for logistics and healthcare teams.
+
+\resumeSection{Skills}
+\textbf{Languages:} Python, TypeScript, SQL, Go, Bash\\
+\textbf{Tools:} PostgreSQL, Redis, Kafka, Docker, Kubernetes, AWS, Terraform, GitHub Actions
+
+\resumeSection{Experience}
+\textbf{Senior Software Engineer $|$ Northwind Logistics $|$ 2022 - Present}
+\resumeItemListStart
+  \resumeItem{Led the redesign of the shipment tracking service in Python and PostgreSQL, cutting p95 API latency from 900 ms to 180 ms for 40 internal and partner integrations.}
+  \resumeItem{Built a Kafka event pipeline that replaced nightly batch jobs, giving dispatchers real-time delivery status and removing about 30 manual status checks per day.}
+  \resumeItem{Introduced contract tests and staged rollouts in GitHub Actions, reducing production incidents caused by deployments by roughly half over two quarters.}
+  \resumeItem{Mentored three engineers through design reviews and pairing, and wrote the team's on-call runbook used during weekly incident rotations.}
+\resumeItemListEnd
+\textbf{Software Engineer $|$ Contoso Health $|$ 2019 - 2021}
+\resumeItemListStart
+  \resumeItem{Developed HIPAA-compliant REST APIs in Go for appointment scheduling used by 120 clinics, with audit logging and role-based access control.}
+  \resumeItem{Migrated a legacy cron-based reporting system to containerized jobs on Kubernetes, making monthly compliance reports reproducible and cutting runtime from 6 hours to 40 minutes.}
+  \resumeItem{Partnered with product and clinical staff to define data models for patient intake, reducing duplicate records through validation rules at the API boundary.}
+  \resumeItem{Automated infrastructure provisioning with Terraform modules for staging and production, replacing hand-built environments.}
+\resumeItemListEnd
+\textbf{Junior Developer $|$ Fabrikam Studios $|$ 2017 - 2019}
+\resumeItemListStart
+  \resumeItem{Maintained TypeScript and Node.js services behind the studio's asset management portal, fixing performance issues in file upload and search.}
+  \resumeItem{Wrote SQL reports and Bash tooling that helped producers track asset review status across five concurrent projects.}
+  \resumeItem{Added end-to-end tests for the upload workflow, catching regressions before weekly releases to artists and producers.}
+\resumeItemListEnd
+\resumeSection{Projects}
+\textbf{Route Planner (open source) $|$ github.com/route-planner-demo/route-planner}
+\resumeItemListStart
+  \resumeItem{Built a route optimization service in Python using OR-Tools that plans multi-stop deliveries for small fleets, with a REST API and a React map view.}
+  \resumeItem{Packaged it with Docker Compose and documented deployment, and it is used by two local courier businesses for daily routing.}
+\resumeItemListEnd
+\resumeSection{Education}
+B.S. Computer Science $|$ Ohio State University $|$ 2017
+
+\end{document}

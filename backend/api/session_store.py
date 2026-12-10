@@ -23,10 +23,13 @@ from pathlib import Path
 from datetime import datetime, timezone
 from typing import Optional
 
+# RESUMATE_DATA_DIR (sandbox / tests) moves both folders under one directory,
+# so a test server never touches the real sessions and saved letters.
+_DATA_DIR = os.environ.get("RESUMATE_DATA_DIR", "").strip()
 # KNOB storage.sessions_dir: where webapp sessions (JSON + files + outputs) live
-SESSIONS_DIR = Path(__file__).resolve().parent.parent / "sessions"
+SESSIONS_DIR = (Path(_DATA_DIR) / "sessions") if _DATA_DIR else Path(__file__).resolve().parent.parent / "sessions"
 # KNOB storage.documents_dir: where saved cover letters (the library) live
-DOCUMENTS_DIR = Path(__file__).resolve().parent.parent / "documents"
+DOCUMENTS_DIR = (Path(_DATA_DIR) / "documents") if _DATA_DIR else Path(__file__).resolve().parent.parent / "documents"
 
 _LOCKS: dict[str, threading.RLock] = {}
 _DOC_LOCKS: dict[str, threading.RLock] = {}

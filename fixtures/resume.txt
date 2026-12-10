@@ -1,0 +1,35 @@
+Jordan Avery
+Springfield, OH | (555) 010-0142 | jordan.avery@example.com | linkedin.com/in/jordan-avery-example
+
+SUMMARY
+Backend engineer with seven years of experience building reliable services, data pipelines and internal tools for logistics and healthcare teams.
+
+SKILLS
+Languages: Python, TypeScript, SQL, Go, Bash
+Tools: PostgreSQL, Redis, Kafka, Docker, Kubernetes, AWS, Terraform, GitHub Actions
+
+EXPERIENCE
+Senior Software Engineer | Northwind Logistics | 2022 - Present
+* Led the redesign of the shipment tracking service in Python and PostgreSQL, cutting p95 API latency from 900 ms to 180 ms for 40 internal and partner integrations.
+* Built a Kafka event pipeline that replaced nightly batch jobs, giving dispatchers real-time delivery status and removing about 30 manual status checks per day.
+* Introduced contract tests and staged rollouts in GitHub Actions, reducing production incidents caused by deployments by roughly half over two quarters.
+* Mentored three engineers through design reviews and pairing, and wrote the team's on-call runbook used during weekly incident rotations.
+
+Software Engineer | Contoso Health | 2019 - 2021
+* Developed HIPAA-compliant REST APIs in Go for appointment scheduling used by 120 clinics, with audit logging and role-based access control.
+* Migrated a legacy cron-based reporting system to containerized jobs on Kubernetes, making monthly compliance reports reproducible and cutting runtime from 6 hours to 40 minutes.
+* Partnered with product and clinical staff to define data models for patient intake, reducing duplicate records through validation rules at the API boundary.
+* Automated infrastructure provisioning with Terraform modules for staging and production, replacing hand-built environments.
+
+Junior Developer | Fabrikam Studios | 2017 - 2019
+* Maintained TypeScript and Node.js services behind the studio's asset management portal, fixing performance issues in file upload and search.
+* Wrote SQL reports and Bash tooling that helped producers track asset review status across five concurrent projects.
+* Added end-to-end tests for the upload workflow, catching regressions before weekly releases to artists and producers.
+
+PROJECTS
+Route Planner (open source) | github.com/route-planner-demo/route-planner
+* Built a route optimization service in Python using OR-Tools that plans multi-stop deliveries for small fleets, with a REST API and a React map view.
+* Packaged it with Docker Compose and documented deployment, and it is used by two local courier businesses for daily routing.
+
+EDUCATION
+B.S. Computer Science | Ohio State University | 2017

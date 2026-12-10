@@ -185,7 +185,20 @@ aliases, including `deepseek/flash` for `deepseek/v4.1-flash`.
 ### Verification
 
 Focused regression checks are available; there is no comprehensive test suite.
-From the project root, with the project venv active and frontend dependencies
+One command runs them all, plus an end-to-end sandbox run (any python works;
+it re-runs itself with the project venv, whose path goes in `.resumate-python`):
+
+```bash
+python scripts/check_all.py
+```
+
+The sandbox (`python scripts/sandbox.py seed`, then `api` + `ui`, or
+`tailor <session>`) runs the real app on made-up documents from `fixtures/` in
+`sandbox/data`, with a fake LLM or DeepSeek. Every run writes a trace of its
+LLM calls and page-fit passes (`python scripts/trace.py latest`). See
+[docs/TESTING.md](docs/TESTING.md).
+
+The individual checks, with the project venv active and frontend dependencies
 installed:
 
 ```bash
@@ -220,4 +233,5 @@ for results and coverage limits.
 - [docs/UI.md](docs/UI.md): webapp panels and interactions.
 - [docs/PARSEE_RESUME.md](docs/PARSEE_RESUME.md): RecruiterResume + ParseeResume sessions.
 - [docs/STATUS.md](docs/STATUS.md): known issues, decisions, to-dos, CLI flags.
+- [docs/TESTING.md](docs/TESTING.md): checking a change end to end (sandbox, traces, fixtures).
 - [docs/KNOBS.md](docs/KNOBS.md) and [docs/RECIPES.md](docs/RECIPES.md): settings and multi-file changes.

@@ -8,6 +8,8 @@ Every recipe ends the same way:
 1. `python -m py_compile <changed .py files>` (no venv needed).
 2. `npx vue-tsc -b` inside `frontend/resumate-webapp` if any frontend file changed.
 3. `python scripts/knobs.py --check`.
+   (`python scripts/check_all.py` runs 1-3 and every other check; for a
+   pipeline change also run it through the sandbox, `docs/TESTING.md`.)
 4. Update the tracked doc that describes the area (see the docs map in
    `AGENTS.md`): `docs/ARCHITECTURE.md`, `docs/PAGE_FITTING.md`,
    `docs/UI.md` or `docs/STATUS.md`. If you use Cursor, refresh the matching
@@ -52,8 +54,9 @@ The first resume retry must shorten only. A later retry, while still over
 target, may newly delete at most one eligible bullet and must retain at
 least one substantive bullet in each entry. Prefer two for recent/relevant
 entries in the prompt. Keyword repair cannot delete. In the webapp,
-`_page_fit_edit` tries re-rendering a fitting candidate with its newly deleted
-bullet restored and keeps the restoration only if it still fits. Preserve
+`_page_fit_edit` offers deletion only in the first pass of a manual retry,
+and once the page fits it undoes edits one at a time (deletions and the
+biggest cuts first), keeping each undo whose render still fits. Preserve
 the accepted values/artifact together in snapshots and diffs.
 
 Already-removed sentinel keys stay out of the `RETRY` and `KEYWORD_REPAIR`

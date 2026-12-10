@@ -17,6 +17,10 @@ backend/fields_txt.json
 backend/fields.txt
 backend/sensitive_fields.json
 
+# Sandbox data (scripts/sandbox.py) and this machine's venv pointer (scripts/_venv.py)
+sandbox/
+.resumate-python
+
 # Python build + tooling
 **/__pycache__/
 *.egg-info/

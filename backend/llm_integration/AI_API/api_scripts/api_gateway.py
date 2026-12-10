@@ -502,16 +502,7 @@ def ask(
                     (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY,
                     DEEPSEEK_API_KEY, XAI_API_KEY, or MOONSHOT_API_KEY).
     """
-    provider, model_id = _resolve(model)
-    handlers = _PROVIDERS.get(provider)
-    if handlers is None:
-        raise ValueError(f"Unhandled provider: {provider!r}")
-    text_handler, _ = handlers
-    token = _CALL_EFFORT.set(effort)
-    try:
-        return text_handler(model_id, prompt, system)
-    finally:
-        _CALL_EFFORT.reset(token)
+    return _call(model, prompt, None, system, effort)
 
 def ask_json(
     model: str,
@@ -540,16 +531,73 @@ def ask_json(
                       DEEPSEEK_API_KEY, XAI_API_KEY, or MOONSHOT_API_KEY).
         RuntimeError: If DeepSeek fails to return valid JSON after retries.
     """
+    return _call(model, prompt, schema, system, effort)
+
+
+# Sandbox / test hooks (env vars, read on every call so tests can toggle them):
+#   RESUMATE_LLM_MODE            "real" (default), "fake" (canned schema-valid
+#                                replies, no network) or "replay:<trace.jsonl>"
+#                                (replies recorded in a run trace, then fake).
+#   RESUMATE_ALLOWED_PROVIDERS   comma list; real calls to any other provider
+#                                fail (the sandbox sets "deepseek").
+# Every call is also recorded in the current run's trace (backend/run_trace.py).
+def _llm_mode() -> str:
+    return (os.environ.get("RESUMATE_LLM_MODE") or "real").strip()
+
+
+def _check_allowed(provider: str) -> None:
+    allowed = [p.strip() for p in (os.environ.get("RESUMATE_ALLOWED_PROVIDERS") or "").split(",") if p.strip()]
+    if allowed and provider not in allowed:
+        raise PermissionError(
+            f"Provider {provider!r} is not allowed here (RESUMATE_ALLOWED_PROVIDERS="
+            f"{','.join(allowed)}). Pick a model from an allowed provider."
+        )
+
+
+def _call(model: str, prompt: str, schema: Optional[dict], system: Optional[str],
+          effort: Optional[str]):
+    """Route one call (real, fake or replay) and record it in the run trace."""
+    import time
+
+    from backend import run_trace
+
     provider, model_id = _resolve(model)
-    handlers = _PROVIDERS.get(provider)
-    if handlers is None:
-        raise ValueError(f"Unhandled provider: {provider!r}")
-    _, json_handler = handlers
-    token = _CALL_EFFORT.set(effort)
+    mode = _llm_mode()
+    trace = run_trace.current()
+    started = time.time()
+    record: dict = {
+        "event": "llm", "model": model, "provider": provider, "mode": mode.split(":", 1)[0],
+        "effort": effort, "json": schema is not None,
+    }
+    if trace is not None or mode != "real":
+        from backend.llm_integration import sandbox_llm
+        record["stage"] = sandbox_llm.classify(system, schema)
     try:
-        return json_handler(model_id, prompt, schema, system)
-    finally:
-        _CALL_EFFORT.reset(token)
+        if mode != "real":
+            from backend.llm_integration import sandbox_llm
+            reply, source = sandbox_llm.respond(mode, record["stage"], prompt, schema, system)
+            record["mode"] = source
+        else:
+            _check_allowed(provider)
+            handlers = _PROVIDERS.get(provider)
+            if handlers is None:
+                raise ValueError(f"Unhandled provider: {provider!r}")
+            text_handler, json_handler = handlers
+            token = _CALL_EFFORT.set(effort)
+            try:
+                reply = (text_handler(model_id, prompt, system) if schema is None
+                         else json_handler(model_id, prompt, schema, system))
+            finally:
+                _CALL_EFFORT.reset(token)
+    except BaseException as exc:
+        if trace is not None:
+            trace.write({**record, "duration_s": round(time.time() - started, 2),
+                         "system": system, "prompt": prompt, "error": f"{type(exc).__name__}: {exc}"})
+        raise
+    if trace is not None:
+        trace.write({**record, "duration_s": round(time.time() - started, 2),
+                     "system": system, "prompt": prompt, "reply": reply})
+    return reply
 
 
 # Class-based convenience wrapper

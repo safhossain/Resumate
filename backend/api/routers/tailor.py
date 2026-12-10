@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html as html_mod
+import os
 import shutil
 import time
 import uuid
@@ -12,6 +13,7 @@ from typing import Callable, Optional
 
 from fastapi import APIRouter, HTTPException
 
+from backend import run_trace
 from backend.constants import REMOVE_SENTINEL
 from backend.llm_integration.AI_API.api_scripts.api_gateway import canonical_model_key, model_tier
 from backend.llm_integration.AI_API.api_scripts.contracts import LLM_I, MOD_DEG
@@ -663,6 +665,13 @@ def _page_fit_edit(
         if n > 1 and (plan is None or not plan.selected):
             break
         planned_lines = {e.key: e.lines_now for e in plan.selected} if plan else {}
+        run_trace.event(
+            "fit_plan", label=label, pass_n=n, pages_now=page_count, target=pages,
+            required_pt=plan.required_pt if plan else None,
+            planned_pt=plan.planned_pt if plan else None,
+            selected=plan.selected if plan else [], notes=dict(notes),
+            already_shortened=sorted(shortened), analysis=mbp is not None,
+        )
 
         ctx.checkpoint(f"Page-fit pass {n} of up to {MAX_FIT_PASSES}: calling {model}", llm=True)
         resp = _llm_or_502(
@@ -703,6 +712,9 @@ def _page_fit_edit(
         )
         ctx.checkpoint("Checking page count")
         cur_pi = _check_pages(output_path, fmt)
+        run_trace.event("pages", stage=f"fit pass {n}", target=pages, info=cur_pi, path=output_path,
+                        edited={k: {"before": fields.get(k), "after": new_fields.get(k)}
+                                for k in new_fields if new_fields.get(k) != fields.get(k)})
         # Planned keys this pass actually changed: checked by the next analysis.
         last_planned = {k: lines for k, lines in planned_lines.items()
                         if new_fields.get(k) != fields.get(k)}
@@ -734,6 +746,7 @@ def _page_fit_edit(
             except Exception as exc:  # optional step: a failure keeps the fitting render
                 print(f"EDIT UNDO FAILED [{label}] {key}: {exc}")
                 continue
+            run_trace.event("undo_trial", key=key, info=trial_pi, kept_original=fits(trial_pi))
             if fits(trial_pi):
                 fields, output_path, cur_pi = trial, trial_path, trial_pi
                 kept.append(key)
@@ -770,6 +783,8 @@ def _page_fit_edit(
                 print(f"KEYWORD REPAIR RENDER FAILED [{label}]: {exc}")
                 rep_path = None
             rep_pi = _check_pages(rep_path, fmt) if rep_path else None
+            run_trace.event("keyword_repair", missing=lost, edits=rep["edits"], info=rep_pi,
+                            accepted=fits(rep_pi))
             if fits(rep_pi):
                 still_lost = dropped_keywords(lost, fields_before, rep_fields)
                 restored = [k for k in lost if k not in still_lost]
@@ -1076,6 +1091,7 @@ def _tailor_pipeline(
     if req.pages and handler_cls in PAGE_LIMIT_HANDLERS:
         ctx.checkpoint("Checking page count")
         pi = _check_pages(output_path, fmt)
+        run_trace.event("pages", stage="initial", target=req.pages, info=pi, path=output_path)
 
         if pi:
             within = pi["page_count"] <= req.pages
@@ -1464,7 +1480,10 @@ def _retry_pipeline(
 
 @router.get("/models", response_model=ModelsResponse)
 async def list_models():
+    # RESUMATE_ALLOWED_PROVIDERS (sandbox) hides models the gateway would refuse.
+    allowed = {p.strip() for p in os.environ.get("RESUMATE_ALLOWED_PROVIDERS", "").split(",") if p.strip()}
+    keys = [k for k in MODELS if not allowed or MODELS[k]["provider"] in allowed] or list(MODELS)
     return ModelsResponse(
-        models=[ModelInfo(key=key, tier=model_tier(key)) for key in MODELS],
-        default_model=DEFAULT_MODEL,
+        models=[ModelInfo(key=key, tier=model_tier(key)) for key in keys],
+        default_model=DEFAULT_MODEL if DEFAULT_MODEL in keys else keys[0],
     )

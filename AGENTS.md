@@ -48,6 +48,7 @@ backend/
   main.py                  CLI entry point (argparse, page-limit retry loop)
   pipeline.py              shared CLI + webapp helpers (context, page info, retry picker)
   constants.py             REMOVE_SENTINEL, TEMPLATE_MAP
+  run_trace.py             per-run JSONL trace (LLM calls + page-fit events)
   llm_integration/
     LLM_CALL.py            resume prompts + schemas: CALL (first call), RETRY
                            (page-fit edits), KEYWORD_REPAIR; DEFAULT_MODEL, EFFORT
@@ -58,8 +59,10 @@ backend/
     cover_letter_voice_default.md  generic voice guide (personal one:
                            backend/resources/cover_letter_voice.md, gitignored)
     mod_deg_examples.py    mod_deg rubric + examples (must stay brace-free)
+    sandbox_llm.py         offline LLM: fake + replay modes, call-stage names
     AI_API/api_scripts/
       api_gateway.py       MODELS registry, provider handlers, ask / ask_json
+                           (both go through _call: mode, allowlist, trace)
       contracts.py         LLM_I / LLM_O / MOD_DEG
   parsers_and_generators/  per-format handlers (docx, tex, txt), escaping,
                            Jinja render, pdflatex, page counting, MBP analysis;
@@ -96,12 +99,37 @@ frontend/resumate-webapp/src/
                            tailor/retry/cover-letter runs
   components/              TopBar, SessionPanel, CoverLetterPanel, PlaceholderList,
                            JobPostingPanel, DocumentViewer, OutputPanel, FlashToast
-docs/                      KNOBS.md, RECIPES.md (this system)
+docs/                      KNOBS.md, RECIPES.md (this system), TESTING.md
+fixtures/                  made-up resumes, letter, posting, ACC + seed.json
 scripts/knobs.py           knob lookup + drift check
+scripts/check_all.py       every check in one command (see below)
+scripts/sandbox.py         sandbox webapp on throwaway data, fake/DeepSeek LLM
+scripts/trace.py           read / scan run traces
+scripts/render_pages.py    render a document to PNG pages
 prototyping/               experiments only; product code lives in backend/
 ```
 
 ## Running and verifying
+
+**Verify your work before calling it done; `docs/TESTING.md` is the guide.**
+
+```bash
+python scripts/check_all.py                    # all offline checks + sandbox e2e (~2 min)
+python scripts/sandbox.py seed                 # made-up sessions in sandbox/data
+python scripts/sandbox.py tailor DOCX          # a whole run, fake LLM, prints the trace path
+python scripts/trace.py latest                 # what every LLM call and page-fit pass did
+python scripts/render_pages.py <file>          # look at the rendered pages
+```
+
+Any python can start these; they re-run themselves with the project venv
+(`.resumate-python` holds its path on this machine). For the UI, start the
+`sandbox-api` and `sandbox-ui` preview configurations (`.claude/launch.json`).
+
+**Owner's rules for agents (2026-12-10):** real LLM calls go to DeepSeek
+only (`--llm deepseek`, `check_all.py --live`); the sandbox enforces it.
+Real sessions in `backend/sessions/` may be opened to reproduce a bug: copy
+one into the sandbox with `sandbox.py import-session <id>` rather than
+running on it, and never commit or paste its contents.
 
 Prerequisites: Python 3.11+, Node 18+, LibreOffice on PATH (docx page
 counts), pdflatex (tex to PDF). API keys go in
@@ -117,8 +145,8 @@ python -m backend.main -h           # CLI help; `examples` prints usage examples
 - `npm run dev` runs whichever `uvicorn` is on PATH, so **activate the project
   venv first**. The Microsoft Store `python` on PATH has none of the
   dependencies.
-- There are **focused regression scripts, not a comprehensive test suite**.
-  Checks that need no venv or API key:
+- There are **focused regression scripts, not a comprehensive test suite**;
+  `scripts/check_all.py` runs all of them. Checks that need no venv or API key:
   - `python -m py_compile <files>` for Python.
   - `npx vue-tsc -b` inside `frontend/resumate-webapp` for the frontend.
   - `python scripts/knobs.py --check` for knob and doc drift.
@@ -128,7 +156,8 @@ python -m backend.main -h           # CLI help; `examples` prints usage examples
 - Checks that need the venv (and keys for LLM calls):
   - `python scripts/pipeline_smoke.py` runs the synthetic pipeline with a fake
     LLM by default. Optional `--live` makes at most eight real provider calls
-    and needs API keys. It uses temporary fixtures, not personal documents.
+    (DeepSeek by default) and needs API keys. It uses temporary fixtures, not
+    personal documents.
   - `python scripts/check_visual_line_targets.py`,
     `python scripts/check_resume_entries.py`, and
     `python scripts/check_page_fit_policy.py` exercise observed line targets,
@@ -281,6 +310,13 @@ for recorded results and coverage limits.
   them on a worker thread). An `async def` route that does blocking work
   freezes every other request, which is why edits used to hang during a
   tailor. Keep new disk/LLM routes `def`, and keep LLM work in runs.
+- Call providers only through `ask` / `ask_json` in `api_gateway.py`: both
+  go through `_call`, which applies `RESUMATE_LLM_MODE` (fake / replay),
+  the `RESUMATE_ALLOWED_PROVIDERS` allowlist and the run trace. A new call
+  type also needs a stage name in `sandbox_llm.classify` and a fake reply in
+  `sandbox_llm._fake` (otherwise the fake falls back to a generic filler).
+- Run traces record prompts as sent. Never record anything a provider would
+  not get (no raw sensitive values) with `run_trace.event`.
 - Run state is in memory: restarting the API (including `--reload` on a
   backend save) drops in-flight runs, and the UI reports the run as lost.
 - Gitignored personal data: `backend/sessions/`, backend/documents (saved
@@ -305,6 +341,7 @@ Design notes live in `docs/` (tracked in git):
 | `docs/UI.md` | webapp panels, highlight/resize/rename UX, run buttons, Output panel |
 | `docs/PARSEE_RESUME.md` | ParseeResume sessions: two templates, mirroring by key name, the follow-up call |
 | `docs/STATUS.md` | known issues, decisions, to-dos, CLI flags |
+| `docs/TESTING.md` | checking a change: check_all, sandbox, fake/replay LLM, traces, rendered pages |
 | `docs/KNOBS.md`, `docs/RECIPES.md` | settings and multi-file changes |
 | `docs/llm-pipeline-rework-validation.md` | what the pipeline rework was verified with |
 

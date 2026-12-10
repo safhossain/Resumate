@@ -50,7 +50,7 @@ right area, and run `--check`. If you remove or rename one, do both sides.
 | Templates and formats | template.cli, delimiters, sentinel.remove, sentinel.tex_macro, escape.latex, escape.xml, formats.upload |
 | Privacy and placeholders | reserved.keys, reserved.date_format, placeholder.key_rules, placeholder.autoname, rebase.min_similarity, parsee.autoplace, cover_letter.marker, sensitive_scan.min_len |
 | Webapp UI | ui.quick_label.default, ui.auto_cover_letter.default, ui.session_reset.remember, ui.how_to_use.open, ui.output_panel.size, ui.placeholder_list.size, ui.autosave.debounce, ui.toast.durations, ui.api_health, ui.highlight.colors, branding |
-| Dev, storage, CLI | dev.ports, storage.sessions_dir, storage.documents_dir, session.name_max, cli.paths, cli.default_posting, cli.default_format, test.matrix |
+| Dev, storage, CLI | dev.ports, dev.sandbox, storage.sessions_dir, storage.documents_dir, session.name_max, cli.paths, cli.default_posting, cli.default_format, test.matrix |
 
 ## LLM and models
 
@@ -596,11 +596,25 @@ default 5173.
   root `package.json` (uvicorn port), `.claude/launch.json`, and the URLs in
   `README.md`.
 
+### dev.sandbox
+`scripts/sandbox.py`: the sandbox data folder (`sandbox/data`, gitignored),
+its API port (8001) and UI port (5190; `$PORT` overrides it when a preview
+tool moves it), and `ALLOWED_PROVIDERS`, the only provider the sandbox may
+call for real (`deepseek`, by the owner's decision). See `docs/TESTING.md`.
+- **Untagged (JSON, no comments possible):** the `sandbox-*` entries in
+  `.claude/launch.json`.
+- **Also update:** the sandbox origins in CORS `allow_origins`
+  (`backend/api/main.py`) and the ports in `docs/TESTING.md`.
+
 ### storage.sessions_dir
 Where webapp sessions live: one folder per session with `session.json`,
 original/template files and `runs/<run_id>/` (each run's template snapshot and
 outputs; `outputs/` and `outputs_cl/` hold outputs from before runs existed).
-Also served read-only at `/api/static/sessions`. Gitignored.
+Also served read-only at `/api/static/sessions`. Gitignored. The
+`RESUMATE_DATA_DIR` environment variable moves it (and `storage.documents_dir`)
+to `<dir>/sessions` and `<dir>/documents`: the sandbox and checks use that so
+they never touch real data. Each session folder also holds `traces/` (one
+JSONL file per run, `backend/run_trace.py`).
 
 ### storage.documents_dir
 Where saved cover letters (the library) live: one folder per document with
