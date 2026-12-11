@@ -177,8 +177,8 @@ STATIC_CHECKS = [check_utf8_io, check_provider_sdks, check_async_routes, check_s
                  check_mod_deg_braces, check_run_cancelled, check_payload_repr]
 
 
-DOC_LINK_SUFFIXES = (".py", ".ts", ".vue", ".cjs", ".md", ".json", ".txt")
-DOCS_REF = re.compile(r"\bdocs/[\w.-]+\.md\b")
+DOC_LINK_SUFFIXES = (".py", ".ts", ".vue", ".cjs", ".md", ".mdc", ".json", ".txt")
+DOCS_REF = re.compile(r"(?<![\w./-])docs/[\w.-]+\.md\b")
 MD_LINK = re.compile(r"\]\(([^)#\s]+\.md)(?:#[^)]*)?\)")
 
 
@@ -200,7 +200,7 @@ def check_doc_pointers() -> list[str]:
             for m in DOCS_REF.finditer(line):
                 if not (ROOT / m.group(0)).exists() and m.group(0) != "docs/KNOBS.md":
                     bad.append(f"{rel}:{n}: points at missing {m.group(0)}")
-            if rel.endswith(".md"):
+            if rel.endswith((".md", ".mdc")):
                 for m in MD_LINK.finditer(line):
                     if "://" not in m.group(1) and not (path.parent / m.group(1)).exists():
                         bad.append(f"{rel}:{n}: link to missing {m.group(1)}")

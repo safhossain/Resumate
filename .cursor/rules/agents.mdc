@@ -1,0 +1,8 @@
+---
+description: Project brief for agents
+alwaysApply: true
+---
+
+Follow [AGENTS.md](../../AGENTS.md) at the repo root; it is the whole brief.
+Mechanical rules live in `python scripts/check_all.py`, not in prose: add a
+check there rather than a rule here. Why: `evals/agent-docs/REPORT.md`.
