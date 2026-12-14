@@ -18,6 +18,7 @@ if str(ROOT) not in sys.path:
 
 from backend.constants import REMOVE_SENTINEL
 from backend.llm_integration import LLM_CALL as llm
+from backend.llm_integration.output_checks import keyword_coverage
 from backend.api.routers import tailor
 from backend.parsers_and_generators.page_fit_plan import CUT_MARGIN_CHARS, plan_fit
 from backend.parsers_and_generators.resume_entries import build_removal_policy
@@ -353,6 +354,28 @@ class PlannedRetryChecks(unittest.TestCase):
         self.assertEqual(result["fields"]["first"], VALUES["first"], "bigger cut undone")
         self.assertEqual(result["fields"]["second"], "Documented release procedures.")
         self.assertIn("Kept the original text for first", result["summary"])
+
+
+class KeywordMatchChecks(unittest.TestCase):
+    def found(self, keyword, text):
+        return keyword_coverage([keyword], {"a": text})[0] == [keyword]
+
+    def test_spellings_of_one_term_match(self):
+        for keyword, text in [
+            ("React.js", "Built React apps."), ("React", "Built ReactJS apps."),
+            ("Node.js", "NodeJS services"), ("REST APIs", "a REST API"),
+            ("microservice", "split into microservices"), ("front-end", "frontend work"),
+            ("Express.js", "Node, Express, SQL"), ("Amazon Web Services (AWS)", "on AWS"),
+            ("CI/CD", "CI/CD pipelines"), ("C++", "C++ and Rust"),
+        ]:
+            self.assertTrue(self.found(keyword, text), (keyword, text))
+
+    def test_different_terms_do_not_match(self):
+        for keyword, text in [
+            ("Java", "JavaScript"), ("Next.js", "planned the next release"),
+            ("React.js", "reactive streams"), ("JS", "TypeScript"), ("C++", "C and Go"),
+        ]:
+            self.assertFalse(self.found(keyword, text), (keyword, text))
 
 
 if __name__ == "__main__":

@@ -290,11 +290,12 @@ function onRetryButton() {
     <!-- scrollable content wrapper -->
     <div class="flex-1 min-h-0 overflow-y-auto">
     <!-- sticky header ------------------------------------------------ -->
-    <div class="flex items-center justify-between px-5 py-2 border-b border-gray-800 bg-[#0d111c] sticky top-0 z-10">
-      <div class="flex items-center gap-3">
+    <!-- wraps as whole groups when narrow; no label breaks mid-phrase -->
+    <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-5 py-2 border-b border-gray-800 bg-[#0d111c] sticky top-0 z-10">
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 whitespace-nowrap">
 
         <!-- tabs -->
-        <div class="flex gap-1">
+        <div class="flex flex-wrap gap-1">
           <button
             class="text-xs font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded transition-colors"
             :class="activeTab === 'output'
@@ -372,29 +373,31 @@ function onRetryButton() {
           Cover letter failed
         </span>
 
-        <!-- page info badge -->
-        <span
-          v-if="pipeline.latestOutput.page_info"
-          class="text-xs px-2 py-0.5 rounded-full"
-          :class="pipeline.latestOutput.page_info.within_target
-            ? 'bg-green-900/40 text-green-400'
-            : 'bg-red-900/40 text-red-400'"
-        >
-          {{ pipeline.latestOutput.page_info.page_count }} page(s)
-          <template v-if="pipeline.latestOutput.page_info.target_pages">
-            / target {{ pipeline.latestOutput.page_info.target_pages }}
-          </template>
-        </span>
+        <!-- page info badge + retry count, kept together -->
+        <span class="flex items-center gap-2">
+          <span
+            v-if="pipeline.latestOutput.page_info"
+            class="text-xs px-2 py-0.5 rounded-full"
+            :class="pipeline.latestOutput.page_info.within_target
+              ? 'bg-green-900/40 text-green-400'
+              : 'bg-red-900/40 text-red-400'"
+          >
+            {{ pipeline.latestOutput.page_info.page_count }} page(s)
+            <template v-if="pipeline.latestOutput.page_info.target_pages">
+              / target {{ pipeline.latestOutput.page_info.target_pages }}
+            </template>
+          </span>
 
-        <span
-          v-if="pipeline.latestOutput.retry_number"
-          class="text-[10px] text-gray-500"
-        >
-          retry #{{ pipeline.latestOutput.retry_number }}
+          <span
+            v-if="pipeline.latestOutput.retry_number"
+            class="text-[10px] text-gray-500"
+          >
+            retry #{{ pipeline.latestOutput.retry_number }}
+          </span>
         </span>
       </div>
 
-      <div class="flex items-center gap-2 flex-wrap">
+      <div class="ml-auto flex flex-wrap items-center justify-end gap-2 whitespace-nowrap">
         <!-- retry -->
         <button
           v-if="pipeline.latestOutput.can_retry"
@@ -598,7 +601,7 @@ function onRetryButton() {
       </ul>
 
       <!-- header row: badges + download + subtabs -->
-      <div class="flex items-center gap-2 flex-wrap">
+      <div class="flex items-center gap-2 flex-wrap whitespace-nowrap">
         <span class="px-1.5 py-0.5 rounded bg-teal-900/40 text-teal-300 text-[10px] font-semibold uppercase">
           {{ clOutput.mode === 'freeform' ? 'generated .txt' : clOutput.file_format }}
         </span>

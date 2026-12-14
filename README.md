@@ -124,7 +124,7 @@ Help:
 Keys live in `backend/llm_integration/AI_API/api_scripts/api_gateway.py` (`MODELS`).
 CLI `-m` / `--model` and the webapp both default to `claude/opus-5.5` (`DEFAULT_MODEL` in `LLM_CALL.py`).
 
-For adaptive-thinking Claude models, call-specific effort is medium for resume tailoring, high for cover-letter writing, and low for page-fit edits, declutter and repairs. Other providers currently ignore this effort override. The settings live in `EFFORT` in `LLM_CALL.py`.
+For adaptive-thinking Claude models, call-specific effort is medium for resume tailoring, high for cover-letter writing, and low for page-fit edits, declutter and repairs. Kimi K3 always thinks; it gets reasoning effort low for those low calls and high otherwise (`KIMI_EFFORT` in `api_gateway.py`), with a 16k output cap retried once at 32k if cut off. Other providers currently ignore this effort override. The settings live in `EFFORT` in `LLM_CALL.py`.
 
 | Key | Provider | Role |
 |---|---|---|
@@ -142,13 +142,14 @@ For adaptive-thinking Claude models, call-specific effort is medium for resume t
 | `deepseek/v4.1-flash` | DeepSeek | light (V4.1 Flash 1017 via `deepseek-flash`) |
 | `xai/grok-4.6` | xAI | flagship |
 | `xai/grok-4.3` | xAI | light |
-| `kimi/k2.6` | Moonshot / Kimi | light |
+| `kimi/k3.1-pro` | Moonshot / Kimi | flagship |
 
 Saved Opus 5, Sonnet 5 and Haiku 4.5 choices open as their 5.5 counterparts.
 Saved Astra, Terra and Luna choices open as the versions listed above.
 Saved Gemini 3.1 Pro choices open as Gemini 4 Carbon, and saved Gemini 3.8
-Flash choices open as Gemini 4 Hydrogen. Previous CLI keys still work as
-aliases, including `deepseek/flash` for `deepseek/v4.1-flash`.
+Flash choices open as Gemini 4 Hydrogen, and saved Kimi K2.6 choices open as
+Kimi K3.1 Pro (K2 retires at the end of December 2026). Previous CLI keys
+still work as aliases, including `deepseek/flash` for `deepseek/v4.1-flash`.
 
 #### Examples:
 

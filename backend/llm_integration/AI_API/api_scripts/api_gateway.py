@@ -3,6 +3,7 @@ import json
 import os
 import re
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Optional
 from dotenv import load_dotenv
 
@@ -36,12 +37,12 @@ load_dotenv()
 # deepseek/v4.1-flash     $0.30   $1.20   https://api-docs.deepseek.com/quick_start/pricing  (V4.1-Flash-1017, peak cache miss)
 # xai/grok-4.6            $2      $6      https://docs.x.ai/developers/pricing  (<200k)
 # xai/grok-4.3            $1.25   $2.50   https://docs.x.ai/developers/pricing  (<200k)
-# kimi/k2.6               $0.95   $4      https://platform.kimi.ai/docs/pricing/chat
+# kimi/k3.1-pro           $2      $10     https://platform.kimi.ai/docs/pricing/chat
 #
 # DeepSeek: only two chat models exist (v4-pro + flash); deepseek-chat/reasoner
 # retired 2026-07-24. xAI: no public mini; grok-4.3 is the cheaper general text
-# model vs flagship grok-4.6. Kimi: k2.6 is the latest general-purpose (non-
-# flagship) model; k3 is flagship, k2.7-code is coding-only.
+# model vs flagship grok-4.6. Kimi: k3.1-pro is the flagship and cheaper than
+# the older kimi-k3 ($3/$15); K2 models (k2.6) retire end of December 2026.
 
 # KNOB model.tiers: allowed pricing-tier labels (shown as 'key (tier)' in the dropdown)
 MODEL_TIERS = ("high", "medium", "light")
@@ -85,7 +86,7 @@ MODELS: dict[str, dict] = {
     "deepseek/v4.1-flash":    {"provider": "deepseek", "model_id": "deepseek-flash",           "tier": "light"},
     "xai/grok-4.6":           {"provider": "xai",      "model_id": "grok-4.6",                 "tier": "high"},
     "xai/grok-4.3":           {"provider": "xai",      "model_id": "grok-4.3",                 "tier": "light"},
-    "kimi/k2.6":              {"provider": "kimi",     "model_id": "kimi-k2.6",                "tier": "light"},
+    "kimi/k3.1-pro":          {"provider": "kimi",     "model_id": "kimi-k3.1-pro",            "tier": "high"},
 }
 
 # Keep old session and CLI choices usable without listing retired keys.
@@ -99,6 +100,7 @@ _MODEL_KEY_ALIASES = {
     "gemini/gemini-3.1-pro": "gemini/gemini-4-carbon",
     "gemini/gemini-3.8-flash": "gemini/gemini-4-hydrogen",
     "deepseek/flash": "deepseek/v4.1-flash",
+    "kimi/k2.6": "kimi/k3.1-pro",
 }
 
 
@@ -229,103 +231,109 @@ def _claude_ask_json(model_id: str, prompt: str, schema: dict, system: Optional[
     return json.loads(_claude_create_text(model_id, prompt, system, schema=schema))
 
 
-# OpenAI Responses API (OpenAI + xAI). Kimi's /responses endpoint currently
-# only documents kimi-k3, so Kimi k2.6 stays on Chat Completions below.
+# OpenAI Responses API (OpenAI, xAI and Kimi K3). One request builder; the
+# per-provider differences live in _ResponsesProvider below.
 # store=False: do not persist resume/posting text on the provider's servers
 # (OpenAI stores Responses by default for new accounts; xAI stores 30 days).
-def _responses_ask(
+# Kimi's /responses never stores (its docs list `store` only as a response
+# field, "Always false"), so it is not sent there.
+
+# Kimi K3 always thinks (it cannot be turned off) and reasoning shares
+# max_output_tokens with the answer. Kimi's default is 131072 and reasoning
+# at its default effort ("max") can run for minutes before any answer: that is
+# the likely reason a 4-minute kimi-k2.6 tailor call ended with an empty reply.
+# KNOB llm.kimi.max_output_tokens: Kimi output cap (reasoning + answer); retried once at 2x when cut off
+KIMI_MAX_OUTPUT_TOKENS = 16_000
+
+# Kimi's reasoning.effort takes low | high | max (default max). Calls name
+# low/medium/high (EFFORT in LLM_CALL.py); a call naming none gets "low".
+# "max" is never sent: it is the slow default described above.
+# KNOB llm.kimi.effort: call effort -> Kimi reasoning.effort
+KIMI_EFFORT = {"low": "low", "medium": "high", "high": "high"}
+
+
+@dataclass(frozen=True)
+class _ResponsesProvider:
+    env_var: str
+    base_url: Optional[str]
+    send_store: bool = True
+    max_output_tokens: Optional[int] = None    # None: provider default, no retry
+    effort_map: Optional[dict] = None          # None: no `reasoning` field sent
+
+
+def _responses_usage_str(resp) -> str:
+    """Compact ``in=…/out=…/reasoning=…`` usage for error messages."""
+    usage = getattr(resp, "usage", None)
+    if usage is None:
+        return ""
+    details = getattr(usage, "output_tokens_details", None)
+    reasoning = getattr(details, "reasoning_tokens", "?") if details is not None else "?"
+    return (f", usage in={getattr(usage, 'input_tokens', '?')}"
+            f"/out={getattr(usage, 'output_tokens', '?')}/reasoning={reasoning}")
+
+
+def _responses_create(
+    cfg: _ResponsesProvider,
     model_id: str,
-    api_key: str,
-    base_url: Optional[str],
     prompt: str,
     system: Optional[str],
+    text_format: Optional[dict],
 ) -> str:
+    """Call the Responses API and return the complete output text.
+
+    A reply cut off at ``max_output_tokens`` is retried once with double the
+    budget (only when this provider sets one); any other incomplete, failed or
+    empty reply raises with status, reason and token usage instead of handing
+    an empty string to ``json.loads``.
+    """
     from openai import OpenAI
 
-    client = OpenAI(api_key=api_key, base_url=base_url)
-    kwargs: dict = {
-        "model": model_id,
-        "input": prompt,
-        "store": False,
-    }
+    client = OpenAI(api_key=os.environ[cfg.env_var], base_url=cfg.base_url)
+    kwargs: dict = {"model": model_id, "input": prompt}
+    if cfg.send_store:
+        kwargs["store"] = False
     if system:
         kwargs["instructions"] = system
-    resp = client.responses.create(**kwargs)
-    return resp.output_text or ""
+    if text_format is not None:
+        kwargs["text"] = {"format": text_format}
+    if cfg.effort_map is not None:
+        effort = _CALL_EFFORT.get() or "low"
+        kwargs["reasoning"] = {"effort": cfg.effort_map.get(effort, "high")}
+    budget = cfg.max_output_tokens
+    for attempt in range(2):
+        if budget:
+            kwargs["max_output_tokens"] = budget
+        resp = client.responses.create(**kwargs)
+        text = resp.output_text or ""
+        status = getattr(resp, "status", None)
+        details = getattr(resp, "incomplete_details", None)
+        reason = getattr(details, "reason", None) if details is not None else None
+        if status in (None, "completed") and text.strip():
+            return text
+        if attempt == 0 and budget and reason == "max_output_tokens":
+            print(f"[responses] {model_id}: cut off at max_output_tokens={budget}"
+                  f"{_responses_usage_str(resp)}; retrying with {budget * 2}")
+            budget *= 2
+            continue
+        what = "an empty reply" if not text.strip() else "an incomplete reply"
+        raise RuntimeError(
+            f"{model_id} returned {what} (status={status!r}, reason={reason!r}"
+            f"{', max_output_tokens=' + str(budget) if budget else ''}"
+            f"{_responses_usage_str(resp)})."
+            + (" Reasoning used up the output budget." if reason == "max_output_tokens" else "")
+        )
+    raise AssertionError("unreachable")
+
+
+def _responses_ask(cfg: _ResponsesProvider, model_id: str, prompt: str, system: Optional[str]) -> str:
+    return _responses_create(cfg, model_id, prompt, system, None)
 
 
 def _responses_ask_json(
-    model_id: str,
-    api_key: str,
-    base_url: Optional[str],
-    prompt: str,
-    schema: dict,
-    system: Optional[str],
+    cfg: _ResponsesProvider, model_id: str, prompt: str, schema: dict, system: Optional[str],
 ) -> LLM_O:
-    from openai import OpenAI
-
-    client = OpenAI(api_key=api_key, base_url=base_url)
-    kwargs: dict = {
-        "model": model_id,
-        "input": prompt,
-        "store": False,
-        "text": {
-            "format": {
-                "type": "json_schema",
-                "name": "response",
-                "strict": True,
-                "schema": schema,
-            }
-        },
-    }
-    if system:
-        kwargs["instructions"] = system
-    resp = client.responses.create(**kwargs)
-    text = resp.output_text or ""
-    if not text.strip():
-        status = getattr(resp, "status", None)
-        raise RuntimeError(
-            f"Responses API returned empty output_text (status={status!r}, model={model_id!r})"
-        )
-    return json.loads(text)
-
-
-# Chat Completions — kept for Kimi (k2.6 is documented on this endpoint, not /responses)
-def _openai_ask(
-    model_id: str,
-    api_key: str,
-    base_url: Optional[str],
-    prompt: str,
-    system: Optional[str],
-) -> str:
-    from openai import OpenAI
-
-    client = OpenAI(api_key=api_key, base_url=base_url)
-    messages = _build_messages(system, prompt)
-    resp = client.chat.completions.create(model=model_id, messages=messages)
-    return resp.choices[0].message.content or ""
-
-def _openai_ask_json(
-    model_id: str,
-    api_key: str,
-    base_url: Optional[str],
-    prompt: str,
-    schema: dict,
-    system: Optional[str],
-) -> LLM_O:
-    from openai import OpenAI
-
-    client = OpenAI(api_key=api_key, base_url=base_url)
-    messages = _build_messages(system, prompt)
-    resp = client.chat.completions.create(
-        model=model_id,
-        messages=messages,
-        response_format={
-            "type": "json_schema",
-            "json_schema": {"name": "response", "strict": True, "schema": schema},
-        },
-    )
-    return json.loads(resp.choices[0].message.content or "")
+    text_format = {"type": "json_schema", "name": "response", "strict": True, "schema": schema}
+    return json.loads(_responses_create(cfg, model_id, prompt, system, text_format))
 
 
 def _gemini_ask(model_id: str, prompt: str, system: Optional[str]) -> str:
@@ -421,44 +429,28 @@ def _ollama_llm_ask_json(model_id: str, prompt: str, schema: dict, system: Optio
 # Provider registry
 # Env vars are read lazily (inside the closures) so importing this module
 # never requires keys for providers you don't use.
-def _make_responses_text(env_var: str, base_url: Optional[str]):
-    def handler(model_id: str, prompt: str, system: Optional[str]) -> str:
-        return _responses_ask(model_id, os.environ[env_var], base_url, prompt, system)
-    return handler
+def _responses_handlers(cfg: _ResponsesProvider) -> tuple:
+    def text(model_id: str, prompt: str, system: Optional[str]) -> str:
+        return _responses_ask(cfg, model_id, prompt, system)
 
+    def as_json(model_id: str, prompt: str, schema: dict, system: Optional[str]) -> LLM_O:
+        return _responses_ask_json(cfg, model_id, prompt, schema, system)
 
-def _make_responses_json(env_var: str, base_url: Optional[str]):
-    def handler(model_id: str, prompt: str, schema: dict, system: Optional[str]) -> LLM_O:
-        return _responses_ask_json(model_id, os.environ[env_var], base_url, prompt, schema, system)
-    return handler
-
-
-def _make_openai_text(env_var: str, base_url: Optional[str]):
-    def handler(model_id: str, prompt: str, system: Optional[str]) -> str:
-        return _openai_ask(model_id, os.environ[env_var], base_url, prompt, system)
-    return handler
-
-
-def _make_openai_json(env_var: str, base_url: Optional[str]):
-    def handler(model_id: str, prompt: str, schema: dict, system: Optional[str]) -> LLM_O:
-        return _openai_ask_json(model_id, os.environ[env_var], base_url, prompt, schema, system)
-    return handler
+    return text, as_json
 
 
 # provider -> (text_handler, json_handler)
 #   text_handler(model_id, prompt, system) -> str
 #   json_handler(model_id, prompt, schema, system) -> LLM_O
-# OpenAI + xAI: Responses API. Kimi k2.6: Chat Completions (their /responses
-# docs currently list only kimi-k3). DeepSeek stays on json_object.
+# OpenAI, xAI and Kimi K3: Responses API. DeepSeek stays on json_object.
 # KNOB llm.providers: provider -> (text, json) handlers, incl. API-key env var names and base URLs
 _PROVIDERS: dict[str, tuple] = {
     "claude":   (_claude_ask, _claude_ask_json),
-    "openai":   (_make_responses_text("OPENAI_API_KEY", None),
-                 _make_responses_json("OPENAI_API_KEY", None)),
-    "xai":      (_make_responses_text("XAI_API_KEY", "https://api.x.ai/v1"),
-                 _make_responses_json("XAI_API_KEY", "https://api.x.ai/v1")),
-    "kimi":     (_make_openai_text("MOONSHOT_API_KEY", "https://api.moonshot.ai/v1"),
-                 _make_openai_json("MOONSHOT_API_KEY", "https://api.moonshot.ai/v1")),
+    "openai":   _responses_handlers(_ResponsesProvider("OPENAI_API_KEY", None)),
+    "xai":      _responses_handlers(_ResponsesProvider("XAI_API_KEY", "https://api.x.ai/v1")),
+    "kimi":     _responses_handlers(_ResponsesProvider(
+                    "MOONSHOT_API_KEY", "https://api.moonshot.ai/v1", send_store=False,
+                    max_output_tokens=KIMI_MAX_OUTPUT_TOKENS, effort_map=KIMI_EFFORT)),
     "gemini":   (_gemini_ask, _gemini_ask_json),
     "deepseek": (_deepseek_ask, _deepseek_ask_json),
     "ollama":   (_ollama_llm_ask, _ollama_llm_ask_json),

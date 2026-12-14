@@ -93,16 +93,55 @@ def clean_keywords(raw: Iterable) -> list[str]:
     return out
 
 
-def _present(keyword: str, haystack: str) -> bool:
-    n = _norm(keyword)
-    if not n:
+# Names whose stem is an everyday word: without ".js" they only count capitalised.
+# KNOB checks.keyword_variants: ".js" stems that are ordinary words
+_WORD_STEMS = {"chart", "express", "moment", "next", "three"}
+
+
+def _spellings(keyword: str) -> list[str]:
+    """The keyword, plus both halves of "Amazon Web Services (AWS)"."""
+    m = re.fullmatch(r"\s*(.+?)\s*\(([A-Z]{2,})\)\s*", keyword)
+    if m and "".join(w[0] for w in re.findall(r"[A-Za-z]+", m[1])).upper() == m[2]:
+        return [m[1], m[2]]
+    return [keyword]
+
+
+def _found(pattern: str, haystack: str) -> bool:
+    return re.search(r"(?<![\w])(?:" + pattern + r")(?![\w])", haystack) is not None
+
+
+def _present(keyword: str, text: str) -> bool:
+    """Whether *text* names *keyword*, allowing the usual spellings of one term:
+    "React.js" / "ReactJS" / "React", singular / plural, "front-end" / "frontend"."""
+    if not _norm(keyword):
         return True
-    return re.search(r"(?<![\w])" + re.escape(n) + r"(?![\w])", haystack) is not None
+    hays = (_norm(text), _norm(text.replace("-", "")))
+    for spelling in _spellings(keyword):
+        for n in {_norm(spelling), _norm(spelling.replace("-", ""))}:
+            if not n:
+                continue
+            js = re.fullmatch(r"(.+?)(?:\.js|(?<=\w{3})js| js)", n)
+            stem = js[1] if js else n
+            if len(stem) > 3 and stem.endswith("s") and not stem.endswith(("ss", "js")):
+                singular = stem[:-1]
+            else:
+                singular = stem
+            pattern = re.escape(singular) + (r"(?:s|es)?" if len(singular) > 2 else "")
+            # ".js" is optional on either side ("React" ~ "React.js" ~ "ReactJS").
+            suffixed = pattern + r"(?:\.js|js| js)"
+            if any(_found(suffixed, h) for h in hays):
+                return True
+            if stem in _WORD_STEMS and js:
+                if re.search(r"(?<![\w])" + re.escape(stem.capitalize()) + r"(?![\w])", text):
+                    return True
+            elif any(_found(pattern, h) for h in hays):
+                return True
+    return False
 
 
 def keyword_coverage(keywords: list[str], values: dict) -> tuple[list[str], list[str]]:
     """Return (present, missing) keywords across all placeholder *values*."""
-    hay = _norm(" ".join(v for v in values.values() if isinstance(v, str) and v != REMOVE_SENTINEL))
+    hay = " \n ".join(v for v in values.values() if isinstance(v, str) and v != REMOVE_SENTINEL)
     present = [k for k in keywords if _present(k, hay)]
     missing = [k for k in keywords if not _present(k, hay)]
     return present, missing

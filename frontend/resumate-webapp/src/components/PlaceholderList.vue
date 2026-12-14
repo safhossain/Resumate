@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { useSessionStore, sanitizeKey } from '../stores/session'
 import { showFlash } from '../utils/flash'
 import { parseApiError } from '../utils/apiError'
@@ -66,8 +66,8 @@ onUnmounted(onListDragEnd)
 
 watch(
   () => session.activePlaceholderList.length,
-  async () => {
-    if (!autoscroll.value || !listEl.value) return
+  async (length, before) => {
+    if (length <= before || !autoscroll.value || !listEl.value) return
     await nextTick()
     // The list may have unmounted meanwhile (document switch, replace, undo).
     if (listEl.value) listEl.value.scrollTop = listEl.value.scrollHeight
@@ -98,12 +98,127 @@ watch(
   },
 )
 
+/* ── multi-select (Shift-click range, Ctrl/Cmd-click toggle) ──────── */
+const selected = ref<Set<string>>(new Set())
+/** Row a Shift-click range starts from: the last row clicked. */
+let anchorKey: string | null = null
+
+const selectedKeys = computed(() =>
+  session.activePlaceholderList.map((p) => p.key).filter((k) => selected.value.has(k)),
+)
+
+function clearSelection() {
+  if (selected.value.size) selected.value = new Set()
+}
+
+watch(
+  () => [session.sessionId, session.activeDoc],
+  () => {
+    clearSelection()
+    anchorKey = null
+  },
+)
+
+/** Capture-phase row handler, so a modified click selects instead of renaming etc. */
+function onRowSelectClick(key: string, e: MouseEvent) {
+  const modified = e.shiftKey || e.ctrlKey || e.metaKey
+  const t = e.target as HTMLElement
+  // Modified clicks inside a text field keep their normal editing meaning.
+  if (t.closest('input')) return
+  if (!modified) {
+    anchorKey = key
+    // A plain click elsewhere on a row ends the selection.
+    if (!t.closest('[data-drag-handle]')) clearSelection()
+    return
+  }
+  e.preventDefault()
+  e.stopPropagation()
+  const keys = session.activePlaceholderList.map((p) => p.key)
+  if (e.shiftKey) {
+    const from = anchorKey && keys.includes(anchorKey) ? keys.indexOf(anchorKey) : keys.indexOf(key)
+    const to = keys.indexOf(key)
+    anchorKey = keys[from]
+    selected.value = new Set(keys.slice(Math.min(from, to), Math.max(from, to) + 1))
+  } else {
+    const next = new Set(selected.value)
+    if (next.has(key)) next.delete(key)
+    else next.add(key)
+    selected.value = next
+    anchorKey = key
+  }
+}
+
+/** Stop Shift-click from highlighting page text (the handle must stay draggable). */
+function onRowMouseDown(e: MouseEvent) {
+  const t = e.target as HTMLElement
+  if (e.shiftKey && !t.closest('input, [data-drag-handle]')) e.preventDefault()
+}
+
+const deleting = ref(false)
+
+async function deleteSelected() {
+  const keys = selectedKeys.value
+  if (!keys.length || deleting.value) return
+  const what = `${keys.length} placeholder${keys.length === 1 ? '' : 's'}`
+  if (!window.confirm(`Remove ${what}?\n\n${keys.join(', ')}`)) return
+  const sid = session.sessionId
+  const doc = session.activeDoc
+  deleting.value = true
+  try {
+    for (const key of keys) {
+      // Never carry on into a session or document switched to meanwhile.
+      if (session.sessionId !== sid || session.activeDoc !== doc) return
+      await session.removePlaceholder(key)
+    }
+    clearSelection()
+  } catch (err) {
+    showFlash(`Could not remove placeholders: ${parseApiError(err).message}`, 'error')
+  } finally {
+    deleting.value = false
+  }
+}
+
+/** A row's ✕: removes the whole selection when the row is part of one. */
+function onRemoveClick(key: string) {
+  if (selected.value.has(key) && selectedKeys.value.length > 1) void deleteSelected()
+  else void session.removePlaceholder(key)
+}
+
+function onSelectionKeydown(e: KeyboardEvent) {
+  if (!selectedKeys.value.length) return
+  const t = e.target as HTMLElement | null
+  if (t?.closest?.('input, textarea, select, [contenteditable="true"]')) return
+  if (e.key === 'Escape') {
+    clearSelection()
+  } else if (e.key === 'Delete' || e.key === 'Backspace') {
+    e.preventDefault()
+    void deleteSelected()
+  }
+}
+
+/* A press outside the list and its selection bar ends the selection. */
+function onSelectionMouseDown(e: MouseEvent) {
+  const t = e.target as HTMLElement | null
+  if (!t?.closest?.('[data-ph-selection]')) clearSelection()
+}
+
+onMounted(() => {
+  document.addEventListener('keydown', onSelectionKeydown)
+  document.addEventListener('mousedown', onSelectionMouseDown)
+})
+onUnmounted(() => {
+  document.removeEventListener('keydown', onSelectionKeydown)
+  document.removeEventListener('mousedown', onSelectionMouseDown)
+})
+
 /* ── drag & drop reordering ───────────────────────────────────────── */
 // `dragKey` arms the native `draggable` attribute on a single row so that a
 // drag can only start from the grip handle (keeps text selection / inputs usable).
 const dragKey = ref<string | null>(null)
-const dragIndex = ref<number | null>(null)
-const overIndex = ref<number | null>(null)
+/** Keys being dragged: the whole selection, or just the grabbed row. */
+const dragKeys = ref<string[]>([])
+/** Gap the rows would land in: 0 = above the first, length = below the last. */
+const dropAt = ref<number | null>(null)
 
 function armDrag(key: string) {
   dragKey.value = key
@@ -111,40 +226,69 @@ function armDrag(key: string) {
 
 function onHandleMouseUp() {
   // Click without dragging: disarm so the row isn't left draggable.
-  if (dragIndex.value === null) dragKey.value = null
+  if (!dragKeys.value.length) dragKey.value = null
 }
 
-function onDragStart(idx: number, e: DragEvent) {
-  dragIndex.value = idx
-  overIndex.value = idx
-  if (e.dataTransfer) {
-    e.dataTransfer.effectAllowed = 'move'
-    e.dataTransfer.setData('text/plain', String(idx)) // Firefox requires data
+function onDragStart(key: string, e: DragEvent) {
+  if (!selected.value.has(key)) clearSelection()
+  dragKeys.value = selected.value.has(key) ? selectedKeys.value : [key]
+  if (!e.dataTransfer) return
+  e.dataTransfer.effectAllowed = 'move'
+  e.dataTransfer.setData('text/plain', key) // Firefox requires data
+  if (dragKeys.value.length > 1) {
+    // Show how many rows are moving instead of a picture of just one.
+    const badge = document.createElement('div')
+    badge.textContent = `${dragKeys.value.length} placeholders`
+    badge.style.cssText =
+      'position:fixed;top:-100px;left:0;padding:4px 10px;border-radius:6px;' +
+      'background:#2563eb;color:#fff;font-size:12px;'
+    document.body.appendChild(badge)
+    e.dataTransfer.setDragImage(badge, 0, 0)
+    setTimeout(() => badge.remove())
   }
 }
 
-function onDragOver(idx: number) {
-  if (dragIndex.value === null) return
-  overIndex.value = idx
-}
-
-function onDrop(idx: number) {
-  const from = dragIndex.value
-  if (from === null || from === idx) {
-    resetDrag()
-    return
-  }
+/** The list's order if the dragged rows were dropped into gap *at*. */
+function orderAfterDrop(at: number): string[] {
   const keys = session.activePlaceholderList.map((p) => p.key)
-  const [moved] = keys.splice(from, 1)
-  keys.splice(idx, 0, moved)
-  session.reorderPlaceholders(keys)
+  const moving = new Set(dragKeys.value)
+  const rest = keys.filter((k) => !moving.has(k))
+  const insert = keys.slice(0, at).filter((k) => !moving.has(k)).length
+  rest.splice(insert, 0, ...keys.filter((k) => moving.has(k)))
+  return rest
+}
+
+/* Tracked on the whole list so the gaps between rows accept a drop too. */
+function onListDragOver(e: DragEvent) {
+  if (!dragKeys.value.length || !listEl.value) return
+  e.preventDefault()
+  const rows = Array.from(listEl.value.children)
+  const below = rows.findIndex((row) => {
+    const r = row.getBoundingClientRect()
+    return e.clientY < r.top + r.height / 2
+  })
+  const at = below === -1 ? rows.length : below
+  // No line where dropping would leave the order as it is.
+  const order = orderAfterDrop(at)
+  const unchanged = session.activePlaceholderList.every((p, i) => p.key === order[i])
+  dropAt.value = unchanged ? null : at
+}
+
+function onListDragLeave(e: DragEvent) {
+  if (!listEl.value?.contains(e.relatedTarget as Node | null)) dropAt.value = null
+}
+
+function onListDrop(e: DragEvent) {
+  if (!dragKeys.value.length) return
+  e.preventDefault()
+  if (dropAt.value !== null) session.reorderPlaceholders(orderAfterDrop(dropAt.value))
   resetDrag()
 }
 
 function resetDrag() {
   dragKey.value = null
-  dragIndex.value = null
-  overIndex.value = null
+  dragKeys.value = []
+  dropAt.value = null
 }
 
 /* ── per-row rename state ─────────────────────────────────────────── */
@@ -440,32 +584,73 @@ async function onToggleType(key: string) {
       No ParseeResume placeholders yet. Mark text by hand, or use
       <b class="text-violet-300">Auto-place mirrors</b> to copy the RecruiterResume's.
     </p>
+    <div
+      v-if="selectedKeys.length"
+      data-ph-selection
+      class="mb-1.5 flex flex-wrap items-center gap-2 rounded bg-blue-950/40 px-2 py-1 text-[11px] text-blue-200"
+    >
+      <span class="font-semibold">{{ selectedKeys.length }} selected</span>
+      <span class="text-[10px] text-blue-300/60">drag a handle to move</span>
+      <button
+        type="button"
+        class="ml-auto rounded bg-red-600/20 px-1.5 py-0.5 font-medium text-red-300 hover:bg-red-600/40 disabled:opacity-50"
+        :disabled="deleting"
+        title="Remove the selected placeholders (Delete key)"
+        @click="deleteSelected"
+      >Delete</button>
+      <button
+        type="button"
+        class="rounded px-1.5 py-0.5 text-gray-400 hover:text-gray-200"
+        title="Clear the selection (Esc)"
+        @click="clearSelection"
+      >Clear</button>
+    </div>
     <ul
       ref="listEl"
-      class="space-y-1.5 overflow-y-auto pr-3"
+      data-ph-selection
+      class="space-y-1.5 overflow-y-auto py-1 pr-3"
       :style="{ maxHeight: listMaxHeight + 'px' }"
+      @dragover="onListDragOver"
+      @dragleave="onListDragLeave"
+      @drop="onListDrop"
     >
       <li
         v-for="(ph, idx) in session.activePlaceholderList"
         :key="ph.key"
         :data-ph-key="ph.key"
         :draggable="dragKey === ph.key"
-        class="flex items-start gap-2 text-sm px-2 py-1.5 rounded bg-gray-800/40 transition-colors cursor-pointer"
-        :class="{
-          'opacity-40': dragIndex === idx,
-          'ring-1 ring-blue-500/60': overIndex === idx && dragIndex !== null && dragIndex !== idx,
-          'ring-1 ring-red-600/70': session.viewingParsee && session.parseeLinks.mismatched.includes(ph.key),
-        }"
-        @dragstart="onDragStart(idx, $event)"
-        @dragover.prevent="onDragOver(idx)"
-        @drop.prevent="onDrop(idx)"
+        class="relative flex items-start gap-2 text-sm px-2 py-1.5 rounded transition-colors cursor-pointer"
+        :class="[
+          selected.has(ph.key) ? 'bg-blue-500/20' : 'bg-gray-800/40',
+          {
+            'opacity-40': dragKeys.includes(ph.key),
+            'ring-1 ring-blue-500/50': selected.has(ph.key),
+            'ring-1 ring-red-600/70': session.viewingParsee && session.parseeLinks.mismatched.includes(ph.key),
+          },
+        ]"
+        :aria-selected="selected.has(ph.key)"
+        @dragstart="onDragStart(ph.key, $event)"
         @dragend="resetDrag"
+        @mousedown="onRowMouseDown"
+        @click.capture="onRowSelectClick(ph.key, $event)"
         @click="onRowClick(ph.key, $event)"
       >
-        <!-- drag handle -->
+        <!-- where the dragged rows would land -->
+        <div
+          v-if="dropAt === idx"
+          class="pointer-events-none absolute inset-x-0 -top-1 h-0.5 rounded-full bg-blue-400"
+        />
+        <div
+          v-else-if="dropAt === idx + 1 && idx === session.activePlaceholderList.length - 1"
+          class="pointer-events-none absolute inset-x-0 -bottom-1 h-0.5 rounded-full bg-blue-400"
+        />
+
+        <!-- drag handle: the whole left strip of the row -->
         <button
-          class="self-center flex-shrink-0 text-gray-600 hover:text-gray-300 cursor-grab active:cursor-grabbing"
-          title="Drag to reorder"
+          type="button"
+          data-drag-handle
+          class="-my-1.5 -ml-2 -mr-1 flex w-7 flex-shrink-0 items-center justify-center self-stretch rounded-l text-gray-600 hover:bg-gray-700/50 hover:text-gray-300 cursor-grab active:cursor-grabbing"
+          title="Drag to reorder (Shift-click or Ctrl-click rows to move several)"
           @mousedown="armDrag(ph.key)"
           @mouseup="onHandleMouseUp"
         >
@@ -585,7 +770,7 @@ async function onToggleType(key: string) {
         <button
           class="text-gray-600 hover:text-red-400 text-xs flex-shrink-0 transition-colors"
           title="Remove placeholder"
-          @click="session.removePlaceholder(ph.key)"
+          @click="onRemoveClick(ph.key)"
         >
           ✕
         </button>
