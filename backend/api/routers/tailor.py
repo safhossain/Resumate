@@ -1480,8 +1480,15 @@ def _retry_pipeline(
 
 @router.get("/models", response_model=ModelsResponse)
 async def list_models():
-    # RESUMATE_ALLOWED_PROVIDERS (sandbox) hides models the gateway would refuse.
-    allowed = {p.strip() for p in os.environ.get("RESUMATE_ALLOWED_PROVIDERS", "").split(",") if p.strip()}
+    # RESUMATE_ALLOWED_PROVIDERS (sandbox) hides models the gateway would refuse
+    # on real calls. In fake/replay mode no real network call is sent, so show
+    # the full catalog for UI testing (gateway._check_allowed still guards real calls).
+    llm_mode = (os.environ.get("RESUMATE_LLM_MODE") or "real").strip()
+    allowed = (
+        {p.strip() for p in os.environ.get("RESUMATE_ALLOWED_PROVIDERS", "").split(",") if p.strip()}
+        if llm_mode == "real"
+        else set()
+    )
     keys = [k for k in MODELS if not allowed or MODELS[k]["provider"] in allowed] or list(MODELS)
     return ModelsResponse(
         models=[ModelInfo(key=key, tier=model_tier(key)) for key in keys],

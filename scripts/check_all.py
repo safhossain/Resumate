@@ -2,6 +2,7 @@
 
     python scripts/check_all.py            # everything offline (about 2 minutes)
     python scripts/check_all.py --quick    # Python checks only: no frontend, no sandbox run
+    python scripts/check_all.py --ui       # frontend checks only: vue-tsc + persistence tests
     python scripts/check_all.py --live     # also real DeepSeek calls (costs a few cents)
     python scripts/check_all.py -k parsee  # only checks whose name contains "parsee"
 
@@ -138,23 +139,32 @@ def main() -> int:
     reexec_in_venv()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--quick", action="store_true")
+    ap.add_argument("--ui", action="store_true", help="frontend checks only (vue-tsc + persistence)")
     ap.add_argument("--live", action="store_true")
     ap.add_argument("-k", default="", help="only checks whose name contains this text")
     args = ap.parse_args()
 
-    checks: list[tuple[str, callable]] = [
-        ("py_compile", _py_compile),
-        ("knobs --check", lambda: _run([sys.executable, "scripts/knobs.py", "--check"])),
+    npx = shutil.which("npx") or shutil.which("npx.cmd")
+    node = shutil.which("node")
+    ui_checks: list[tuple[str, callable]] = [
+        ("vue-tsc", lambda: _run([npx, "vue-tsc", "-b"], cwd=FRONTEND) if npx
+         else (127, "npx not found")),
+        ("frontend persistence", lambda: _run([node, "--test", "scripts/check_frontend_persistence.cjs"])
+         if node else (127, "node not found")),
     ]
-    checks += [(name, (lambda n=name: _run([sys.executable, f"scripts/{n}.py"]))) for name in SCRIPTS]
-    if not args.quick:
-        npx = shutil.which("npx") or shutil.which("npx.cmd")
-        node = shutil.which("node")
-        checks.append(("vue-tsc", lambda: _run([npx, "vue-tsc", "-b"], cwd=FRONTEND) if npx
-                       else (127, "npx not found")))
-        checks.append(("frontend persistence", lambda: _run([node, "--test", "scripts/check_frontend_persistence.cjs"])
-                       if node else (127, "node not found")))
-        checks.append(("sandbox e2e (fake LLM)", _sandbox_e2e))
+
+    checks: list[tuple[str, callable]] = []
+    if args.ui:
+        checks += ui_checks
+    else:
+        checks += [
+            ("py_compile", _py_compile),
+            ("knobs --check", lambda: _run([sys.executable, "scripts/knobs.py", "--check"])),
+        ]
+        checks += [(name, (lambda n=name: _run([sys.executable, f"scripts/{n}.py"]))) for name in SCRIPTS]
+        if not args.quick:
+            checks += ui_checks
+            checks.append(("sandbox e2e (fake LLM)", _sandbox_e2e))
     if args.live:
         checks.append(("pipeline_smoke --live (DeepSeek)",
                        lambda: _run([sys.executable, "scripts/pipeline_smoke.py", "--live"])))

@@ -34,9 +34,15 @@ def _find_libreoffice() -> Optional[str]:
 
 def _libreoffice_to_pdf(docx_path: Path, lo: str, tmp_dir: str) -> Optional[Path]:
     """Run LibreOffice headless conversion; return PDF path or None on failure."""
+    # Dedicated profile inside tmp_dir so headless runs never collide with an open
+    # LibreOffice GUI, concurrent conversions, or restricted AppData/HOME dirs.
+    profile = Path(tmp_dir) / "lo_profile"
+    profile.mkdir(exist_ok=True)
     cmd = [
         lo,
         "--headless",
+        "--norestore",
+        f"-env:UserInstallation={profile.as_uri()}",
         "--convert-to", "pdf",
         "--outdir", tmp_dir,
         str(docx_path),

@@ -25,6 +25,9 @@ async function discardDetached(key: string, type: string) {
   }
 }
 
+/* ── collapse / expand ────────────────────────────────────────────── */
+const placeholdersOpen = ref(true)
+
 /* ── autoscroll ───────────────────────────────────────────────────── */
 const autoscroll = ref(true)
 const listEl = ref<HTMLUListElement | null>(null)
@@ -82,9 +85,11 @@ watch(
 watch(
   () => session.scrollRequest,
   async (req) => {
-    const ul = listEl.value
-    if (!req || !ul) return
+    if (!req) return
+    if (!placeholdersOpen.value) placeholdersOpen.value = true
     await nextTick()
+    const ul = listEl.value
+    if (!ul) return
     let target: HTMLElement | null = null
     for (const child of Array.from(ul.children)) {
       if ((child as HTMLElement).dataset.phKey === req.key) {
@@ -185,7 +190,7 @@ function onRemoveClick(key: string) {
 }
 
 function onSelectionKeydown(e: KeyboardEvent) {
-  if (!selectedKeys.value.length) return
+  if (!placeholdersOpen.value || !selectedKeys.value.length) return
   const t = e.target as HTMLElement | null
   if (t?.closest?.('input, textarea, select, [contenteditable="true"]')) return
   if (e.key === 'Escape') {
@@ -488,8 +493,8 @@ async function onToggleType(key: string) {
     v-if="session.activePlaceholderList.length || session.activeDetached.length || session.viewingParsee"
     class="p-4 border-b border-gray-800"
   >
-    <div class="flex items-center justify-between mb-2">
-      <div class="flex items-center gap-1.5">
+    <div class="flex items-center justify-between gap-2" :class="placeholdersOpen ? 'mb-2' : ''">
+      <div class="flex items-center gap-1.5 min-w-0">
         <p class="text-xs text-gray-500 uppercase tracking-wider">
           Placeholders
           <span
@@ -502,6 +507,16 @@ async function onToggleType(key: string) {
             :title="`${session.parseeLinks.mirrored.size} mirror the RecruiterResume by key name; the rest are ParseeResume-only`"
           >ParseeResume</span>
         </p>
+        <span
+          v-if="!placeholdersOpen"
+          class="text-[10px] text-gray-500 tabular-nums"
+          :title="`${session.activePlaceholderList.length} placeholder${session.activePlaceholderList.length === 1 ? '' : 's'}`"
+        >({{ session.activePlaceholderList.length }})</span>
+        <span
+          v-if="!placeholdersOpen && session.activeDetached.length"
+          class="px-1 rounded bg-red-900/50 text-[9px] font-semibold text-red-300"
+          :title="`${session.activeDetached.length} placeholder${session.activeDetached.length === 1 ? '' : 's'} need re-marking`"
+        >{{ session.activeDetached.length }} to re-mark</span>
         <button
           class="flex items-center justify-center w-5 h-5 rounded text-gray-600 hover:text-blue-400 hover:bg-gray-700/50 transition-colors"
           title="Download fields.json and sensitive_fields.json"
@@ -520,19 +535,36 @@ async function onToggleType(key: string) {
           @click="autoPlaceMirrors"
         >{{ autoPlacing ? 'Placing…' : 'Auto-place mirrors' }}</button>
       </div>
-      <label
-        class="flex items-center gap-1.5 text-[10px] text-gray-600 cursor-pointer select-none"
-        title="Scroll to the newest placeholder when one is added"
-      >
-        <input
-          v-model="autoscroll"
-          type="checkbox"
-          class="accent-blue-500 w-3 h-3"
-        />
-        Autoscroll
-      </label>
+      <div class="flex items-center gap-2 shrink-0">
+        <label
+          v-show="placeholdersOpen"
+          class="flex items-center gap-1.5 text-[10px] text-gray-600 cursor-pointer select-none"
+          title="Scroll to the newest placeholder when one is added"
+        >
+          <input
+            v-model="autoscroll"
+            type="checkbox"
+            class="accent-blue-500 w-3 h-3"
+          />
+          Autoscroll
+        </label>
+        <button
+          type="button"
+          aria-controls="placeholders-section"
+          :aria-expanded="placeholdersOpen"
+          :aria-label="placeholdersOpen ? 'Minimize Placeholders' : 'Maximize Placeholders'"
+          :title="placeholdersOpen ? 'Minimize Placeholders' : 'Maximize Placeholders'"
+          class="flex size-5 shrink-0 items-center justify-center rounded text-gray-400 hover:bg-gray-800 hover:text-gray-200 cursor-pointer transition-colors focus-visible:ring-2 focus-visible:ring-blue-500"
+          @click="placeholdersOpen = !placeholdersOpen"
+        >
+          <svg aria-hidden="true" class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path :d="placeholdersOpen ? 'm6 15 6-6 6 6' : 'm6 9 6 6 6-6'" />
+          </svg>
+        </button>
+      </div>
     </div>
 
+    <div v-show="placeholdersOpen" id="placeholders-section">
     <!-- placeholders that lost their place when the file was replaced -->
     <div
       v-if="session.activeDetached.length"
@@ -784,6 +816,7 @@ async function onToggleType(key: string) {
       @dblclick="listMaxHeight = LIST_MIN_HEIGHT"
     >
       <div class="h-1 w-10 rounded-full bg-gray-700 transition-colors group-hover:bg-blue-500/70" />
+    </div>
     </div>
   </div>
 </template>

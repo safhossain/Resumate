@@ -23,16 +23,16 @@ load_dotenv()
 # short-context / standard / peak cache-miss. Recheck the URL if prices drift.
 #
 # key                     in      out     docs
-# claude/opus-5.5         $4      $20     https://platform.claude.com/docs/en/models/opus-5-5/overview
-# claude/sonnet-5.5       $2      $10     https://platform.claude.com/docs/en/models/sonnet-5-5/overview
+# claude/opus-5.6         $4      $20     https://platform.claude.com/docs/en/models/opus-5-6/overview
+# claude/sonnet-5.6       $2      $10     https://platform.claude.com/docs/en/models/sonnet-5-6/overview
 # claude/haiku-5.5        $0.10   $0.50   https://platform.claude.com/docs/en/models/haiku-5-5/overview (<=100k)
-# openai/gpt-6.2-astra    $8      $40     https://developers.openai.com/api/docs/models
+# openai/gpt-6.3-astra    $8      $40     https://developers.openai.com/api/docs/models
 # openai/gpt-6.1-terra    $1      $5      https://developers.openai.com/api/docs/models
 # openai/gpt-6-luna       $0.10   $0.50   https://developers.openai.com/api/docs/models
-# gemini/gemini-4-carbon   $2      $10     https://ai.google.dev/gemini-api/docs/pricing  ($4/$20 from 2026-12-01)
-# gemini/gemini-4-argon    $2      $10     https://ai.google.dev/gemini-api/docs/pricing  ($4/$20 from 2026-12-01)
-# gemini/gemini-4-neon     $3      $15     https://aistudio.google.com/docs/whats-new-gemini-4-neon
-# gemini/gemini-4-hydrogen $1.50   $7.50   https://ai.google.dev/gemini-api/docs/pricing
+# gemini/gemini-4-carbon  $4      $20     https://ai.google.dev/gemini-api/docs/pricing
+# gemini/gemini-4-argon   $4      $20     https://ai.google.dev/gemini-api/docs/pricing
+# gemini/gemini-4-neon    $3      $15     https://aistudio.google.com/docs/whats-new-gemini-4-neon
+# gemini/gemini-helium    $1.50   $7.50   https://ai.google.dev/gemini-api/docs/pricing
 # deepseek/v4-pro         $1.32   $3.96   https://api-docs.deepseek.com/quick_start/pricing  (peak, cache miss)
 # deepseek/v4.1-flash     $0.30   $1.20   https://api-docs.deepseek.com/quick_start/pricing  (V4.1-Flash-1017, peak cache miss)
 # xai/grok-4.6            $2      $6      https://docs.x.ai/developers/pricing  (<200k)
@@ -59,7 +59,7 @@ CLAUDE_MAX_TOKENS = 16_000
 
 # Effort for Claude models whose thinking is adaptive-and-on by default
 # (`"thinking": "adaptive"` below). Lower effort scales thinking down for this
-# one-shot JSON rewrite. Opus 5.5, Sonnet 5.5 and Haiku 5.5 use adaptive
+# one-shot JSON rewrite. Opus 5.6, Sonnet 5.6 and Haiku 5.5 use adaptive
 # thinking by default, so the request only sets output_config.effort.
 # KNOB llm.claude.effort: fallback effort for adaptive-thinking Claude models when a call names none
 CLAUDE_ADAPTIVE_EFFORT = "low"
@@ -72,16 +72,16 @@ _CALL_EFFORT: ContextVar[Optional[str]] = ContextVar("resumate_call_effort", def
 
 # KNOB model.catalog: every selectable model: key, provider, model_id, pricing tier, Claude thinking flag
 MODELS: dict[str, dict] = {
-    "claude/opus-5.5":        {"provider": "claude",   "model_id": "claude-opus-5-5",          "tier": "high",   "thinking": "adaptive"},
-    "claude/sonnet-5.5":      {"provider": "claude",   "model_id": "claude-sonnet-5-5",        "tier": "medium", "thinking": "adaptive"},
+    "claude/opus-5.6":        {"provider": "claude",   "model_id": "claude-opus-5-6",          "tier": "high",   "thinking": "adaptive"},
+    "claude/sonnet-5.6":      {"provider": "claude",   "model_id": "claude-sonnet-5-6",        "tier": "medium", "thinking": "adaptive"},
     "claude/haiku-5.5":       {"provider": "claude",   "model_id": "claude-haiku-5-5",         "tier": "light",  "thinking": "adaptive"},
-    "openai/gpt-6.2-astra":   {"provider": "openai",   "model_id": "gpt-6.2-astra",            "tier": "high"},
+    "openai/gpt-6.3-astra":   {"provider": "openai",   "model_id": "gpt-6.3-astra",            "tier": "high"},
     "openai/gpt-6.1-terra":   {"provider": "openai",   "model_id": "gpt-6.1-terra",            "tier": "medium"},
     "openai/gpt-6-luna":      {"provider": "openai",   "model_id": "gpt-6-luna",               "tier": "light"},
-    "gemini/gemini-4-carbon":  {"provider": "gemini", "model_id": "gemini-4-carbon",   "tier": "high"},
-    "gemini/gemini-4-argon":   {"provider": "gemini", "model_id": "gemini-4-argon",    "tier": "medium"},
-    "gemini/gemini-4-neon":    {"provider": "gemini", "model_id": "gemini-4-neon",     "tier": "medium"},
-    "gemini/gemini-4-hydrogen":{"provider": "gemini", "model_id": "gemini-4-hydrogen", "tier": "light"},
+    "gemini/gemini-4-carbon": {"provider": "gemini",   "model_id": "gemini-4-carbon",          "tier": "high"},
+    "gemini/gemini-4-argon":  {"provider": "gemini",   "model_id": "gemini-4-argon",           "tier": "medium"},
+    "gemini/gemini-4-neon":   {"provider": "gemini",   "model_id": "gemini-4-neon",            "tier": "medium"},
+    "gemini/gemini-helium":   {"provider": "gemini",   "model_id": "gemini-helium",            "tier": "light"},
     "deepseek/v4-pro":        {"provider": "deepseek", "model_id": "deepseek-v4-pro",          "tier": "high"},
     "deepseek/v4.1-flash":    {"provider": "deepseek", "model_id": "deepseek-flash",           "tier": "light"},
     "xai/grok-4.6":           {"provider": "xai",      "model_id": "grok-4.6",                 "tier": "high"},
@@ -91,14 +91,18 @@ MODELS: dict[str, dict] = {
 
 # Keep old session and CLI choices usable without listing retired keys.
 _MODEL_KEY_ALIASES = {
-    "claude/opus-5": "claude/opus-5.5",
-    "claude/sonnet-5": "claude/sonnet-5.5",
+    "claude/opus-5": "claude/opus-5.6",
+    "claude/opus-5.5": "claude/opus-5.6",
+    "claude/sonnet-5": "claude/sonnet-5.6",
+    "claude/sonnet-5.5": "claude/sonnet-5.6",
     "claude/haiku-4.5": "claude/haiku-5.5",
-    "openai/gpt-6-astra": "openai/gpt-6.2-astra",
+    "openai/gpt-6-astra": "openai/gpt-6.3-astra",
+    "openai/gpt-6.2-astra": "openai/gpt-6.3-astra",
     "openai/gpt-5.6-terra": "openai/gpt-6.1-terra",
     "openai/gpt-5.6-luna": "openai/gpt-6-luna",
     "gemini/gemini-3.1-pro": "gemini/gemini-4-carbon",
-    "gemini/gemini-3.8-flash": "gemini/gemini-4-hydrogen",
+    "gemini/gemini-3.8-flash": "gemini/gemini-helium",
+    "gemini/gemini-4-hydrogen": "gemini/gemini-helium",
     "deepseek/flash": "deepseek/v4.1-flash",
     "kimi/k2.6": "kimi/k3.1-pro",
 }
@@ -480,7 +484,7 @@ def ask(
     """Send *prompt* to *model* and return the plain-text response.
 
     Args:
-        model:  A key from MODELS, e.g. ``"claude/sonnet-5.5"``.
+        model:  A key from MODELS, e.g. ``"claude/sonnet-5.6"``.
         prompt: The user message to send.
         system: Optional system prompt / persona instruction.
         effort: Optional thinking effort ("low" | "medium" | "high") for
@@ -641,7 +645,7 @@ class AIGateway:
     Usage::
 
         gw = AIGateway(
-            model="claude/sonnet-5.5",
+            model="claude/sonnet-5.6",
             system="You are a concise assistant.",
         )
         text = gw.ask("What is 2 + 2?")

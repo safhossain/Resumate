@@ -2,6 +2,7 @@
 import { computed, ref, useTemplateRef, watch } from 'vue'
 import { usePipelineStore, type SessionResetMode } from '../stores/pipeline'
 import { useSessionStore } from '../stores/session'
+import ModelPicker from './ModelPicker.vue'
 
 const pipeline = usePipelineStore()
 const session = useSessionStore()
@@ -119,34 +120,28 @@ async function goHome() {
     </button>
 
     <!-- model -->
-    <label class="flex min-w-0 max-w-full flex-col gap-0.5">
+    <div class="flex min-w-0 max-w-full flex-col gap-0.5">
       <span class="text-[11px] leading-tight text-gray-400">Model</span>
-      <select
+      <ModelPicker
         v-model="pipeline.model"
-        class="min-w-0 max-w-full bg-gray-800 border border-gray-700 rounded px-2 py-1 text-sm text-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
-      >
-        <option v-for="m in pipeline.models" :key="m.key" :value="m.key">
-          {{ m.key }} ({{ m.tier }})
-        </option>
-      </select>
-    </label>
+        :models="pipeline.models"
+        aria-label="Resume model"
+      />
+    </div>
 
     <!-- retry model: page-fit edits + job-posting declutter -->
-    <label
+    <div
       class="flex min-w-0 max-w-full flex-col gap-0.5"
       title="Model for the page-fit retries (automatic and manual) and for decluttering the job posting. These calls only trim to fit, so a lighter model usually does fine."
     >
       <span class="text-[11px] leading-tight text-gray-400">Retry model</span>
-      <select
+      <ModelPicker
         v-model="pipeline.retryModel"
-        class="min-w-0 max-w-full bg-gray-800 border border-gray-700 rounded px-2 py-1 text-sm text-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
-      >
-        <option value="">same as model</option>
-        <option v-for="m in pipeline.models" :key="m.key" :value="m.key">
-          {{ m.key }} ({{ m.tier }})
-        </option>
-      </select>
-    </label>
+        :models="pipeline.models"
+        empty-label="same as model"
+        aria-label="Retry model"
+      />
+    </div>
 
     <!-- moddeg -->
     <label class="flex flex-col gap-0.5">

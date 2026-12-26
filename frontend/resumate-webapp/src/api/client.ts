@@ -402,7 +402,7 @@ export interface RunStatusResponse<T = unknown> {
   session_id: string
   kind: RunKind
   status: RunStatus
-  /** Human-readable current step, e.g. "Calling claude/opus-5.5". */
+  /** Human-readable current step, e.g. "Calling claude/opus-5.6". */
   stage: string
   elapsed_s: number
   /** TailorResponse (tailor/retry) or CoverLetterResponse once succeeded. */

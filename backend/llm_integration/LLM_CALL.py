@@ -31,7 +31,7 @@ from backend.parsers_and_generators.resume_entries import RemovalPolicy, guard_r
 
 # Anthropic flagship model. Single source of truth for CLI + webapp defaults.
 # KNOB model.default: default LLM for CLI -m, API fallbacks and the webapp dropdown
-DEFAULT_MODEL: str = "claude/opus-5.5"
+DEFAULT_MODEL: str = "claude/opus-5.6"
 if DEFAULT_MODEL not in MODELS:
     raise ValueError(
         f"DEFAULT_MODEL {DEFAULT_MODEL!r} is not in MODELS. Available: {list(MODELS)}"

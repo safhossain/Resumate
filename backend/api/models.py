@@ -474,7 +474,7 @@ class RunStatusResponse(BaseModel):
     kind: str
     # "running" | "committing" | "succeeded" | "failed" | "cancelled"
     status: str
-    stage: str  # human-readable current step, e.g. "Calling claude/opus-5.5"
+    stage: str  # human-readable current step, e.g. "Calling claude/opus-5.6"
     elapsed_s: float
     # TailorResponse (tailor/retry) or CoverLetterResponse once succeeded.
     result: Optional[dict] = None

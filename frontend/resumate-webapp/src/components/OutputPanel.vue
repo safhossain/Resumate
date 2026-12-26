@@ -61,14 +61,14 @@ const renderErrorBadge = computed(() => {
   return 'Render failed'
 })
 
-/** Stages collapsed by default beyond the most recent one. */
+/** Stage 1 (initial tailoring) is open by default; all other stages start minimized. */
 const collapsed = ref<Record<number, boolean>>({})
 
 const log = computed<ChangeLogEntry[]>(() => pipeline.latestOutput?.changes_log ?? [])
 
 function isOpen(idx: number): boolean {
-  // default-open the latest entry; everything else default-collapsed
-  if (idx === log.value.length - 1) {
+  // default-open Stage 1 (idx 0); every other stage default-collapsed
+  if (idx === 0) {
     return collapsed.value[idx] !== true
   }
   return collapsed.value[idx] === false
@@ -111,11 +111,12 @@ const selectedStageIdx = ref<number | null>(null)
 // What the diff compares against.
 const diffBase = ref<'previous' | 'original'>('previous')
 
-// Reset the selection whenever a new output arrives so we land on its latest stage.
+// Reset the selection and collapse state whenever a new output arrives.
 watch(
   () => pipeline.latestOutput?.output_id,
   () => {
     selectedStageIdx.value = null
+    collapsed.value = {}
   },
 )
 

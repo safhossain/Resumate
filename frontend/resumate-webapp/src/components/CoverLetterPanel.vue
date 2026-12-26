@@ -11,6 +11,7 @@ import {
   sessionNameKey,
   sessionNameProblem,
 } from '../utils/sessionNames'
+import ModelPicker from './ModelPicker.vue'
 
 const session = useSessionStore()
 const pipeline = usePipelineStore()
@@ -402,37 +403,35 @@ async function onRemove() {
 
     <!-- letter models: independent of the resume models -->
     <div class="mt-2.5 grid grid-cols-2 gap-2">
-      <label class="flex flex-col gap-1 text-[11px] text-gray-400" title="Model that writes the cover letter">
-        CL model
-        <select
+      <div class="flex flex-col gap-1 min-w-0 text-[11px] text-gray-400" title="Model that writes the cover letter">
+        <span>CL model</span>
+        <ModelPicker
           v-model="pipeline.clModel"
-          class="w-full bg-gray-800 border border-gray-700 rounded px-1.5 py-1 text-xs text-gray-200 focus:outline-none focus:ring-1 focus:ring-teal-500"
-        >
-          <option value="">resume's model</option>
-          <option v-for="m in pipeline.models" :key="m.key" :value="m.key">
-            {{ m.key }} ({{ m.tier }})
-          </option>
-        </select>
-      </label>
-      <label
-        class="flex flex-col gap-1 text-[11px] text-gray-400"
+          :models="pipeline.models"
+          empty-label="resume's model"
+          size="xs"
+          accent="teal"
+          aria-label="Cover letter model"
+        />
+      </div>
+      <div
+        class="flex flex-col gap-1 min-w-0 text-[11px] text-gray-400"
         :class="clPaged ? '' : 'opacity-50'"
         :title="clPaged
           ? 'Model for the cover letter page-fit retries (they only trim to fit)'
           : 'Only used for paged (.docx / .tex) cover letters'"
       >
-        CL retry model
-        <select
+        <span>CL retry model</span>
+        <ModelPicker
           v-model="pipeline.clRetryModel"
+          :models="pipeline.models"
+          empty-label="same as CL model"
           :disabled="!clPaged"
-          class="w-full bg-gray-800 border border-gray-700 rounded px-1.5 py-1 text-xs text-gray-200 focus:outline-none focus:ring-1 focus:ring-teal-500 disabled:cursor-not-allowed"
-        >
-          <option value="">same as CL model</option>
-          <option v-for="m in pipeline.models" :key="m.key" :value="m.key">
-            {{ m.key }} ({{ m.tier }})
-          </option>
-        </select>
-      </label>
+          size="xs"
+          accent="teal"
+          aria-label="Cover letter retry model"
+        />
+      </div>
     </div>
 
     <!-- the letter's own standing instructions (saved on the session) -->
