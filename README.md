@@ -31,7 +31,7 @@ Make sure to have:
 - pdflatex - required for .tex -> PDF rendering
 - Ollama (optional) - for local LLM inference
 
-- python packages in project-root/requirements.txt (use a project venv; activate it before `npm run dev` — the `dev` script calls whichever `uvicorn` is on PATH)
+- python packages in project-root/requirements.txt (use a project venv; `scripts/app.py`, `npm start`, `npm run dev` and `scripts/check_all.py` auto-resolve `.venv` / `.resumate-python` via `scripts/_venv.py`, so manual activation is only needed for direct CLI calls)
     > pip install -r requirements.txt
 
 - node deps (root+frontend)
@@ -45,13 +45,20 @@ Make sure to have:
   `DEEPSEEK_API_KEY`, `XAI_API_KEY`, `MOONSHOT_API_KEY`.
 
 ### Option 1: GUI
-From project root: starts FastAPI + Vue dev server together. Run in terminal:
-> npm run dev
+From project root, **serve mode** (recommended for day-to-day use — single FastAPI process serving the pre-built UI and `/api`, auto-rebuilds `frontend/resumate-webapp/dist/` only when frontend files change, auto-resolves the project venv):
+> python scripts/app.py
 
-API:    http://localhost:8000
+(or `npm start`; pass `--open` to open the browser when ready, `--build` to force a frontend rebuild, or `--port <n>` / `RESUMATE_PORT` to override the port.)
+
+App:    http://127.0.0.1:18420
+
+For **dev mode** with backend auto-reload and Vite HMR (waits for `/api/health` before starting Vite):
+> python scripts/app.py --dev
+
+(or `npm run dev`)
+
+API:    http://127.0.0.1:8000
 UI:     http://localhost:5173
-
-The UI comes up before the API on a cold start; it polls `/api/health` and shows "Loading sessions…" until the backend has finished importing, then loads models + saved sessions automatically.
 
 Each session gets a unique name, taken from the uploaded file name. If another session already has that name, you are asked for a new one (or click **Generate** to add the date and time). Use the pencil next to a saved session to rename it; older sessions that share a name are tagged **duplicate name** until you rename one. Click the star next to a saved session to pin it above unstarred sessions. A filled star marks a pinned session, and clicking it again removes the star. Stars are saved across reloads. Use the up arrow in the upload box's top-right corner to collapse it and the saved-session list together. The compact **Upload · Saved sessions** row has a down arrow to bring both back. The panel starts expanded every time the app opens.
 

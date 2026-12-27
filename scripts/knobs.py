@@ -49,7 +49,7 @@ SCAN_ROOTS = [ROOT / "backend", ROOT / "frontend" / "resumate-webapp"]
 SCAN_SUFFIXES = {".py", ".ts", ".vue", ".css", ".html", ".js"}
 # Single files outside SCAN_ROOTS that hold knobs (scripts/ as a whole is not
 # scanned: knobs.py's own docstring shows tag examples).
-SCAN_FILES = [ROOT / "scripts" / "sandbox.py"]
+SCAN_FILES = [ROOT / "scripts" / "sandbox.py", ROOT / "scripts" / "app.py"]
 SKIP_DIRS = {"node_modules", "dist", "__pycache__", "sessions", "outputs", ".git"}
 
 # Docs whose backticked paths must exist (stale paths mislead agents).

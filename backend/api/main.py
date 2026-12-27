@@ -1,5 +1,6 @@
 """FastAPI application — launch with:  uvicorn backend.api.main:app --reload"""
 
+import os
 from dotenv import load_dotenv
 from pathlib import Path
 
@@ -9,8 +10,9 @@ from pathlib import Path
 _env_file = Path(__file__).resolve().parent.parent / "llm_integration" / "AI_API" / ".env"
 load_dotenv(_env_file)
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend import loading_spinner
@@ -65,3 +67,33 @@ app.mount(
 @app.get("/api/health")
 async def health():
     return {"status": "ok"}
+
+
+# Serve the pre-built Vue SPA when present (single-process "use mode" via
+# scripts/app.py). Registered after every /api route so /api/* always wins.
+def _mount_spa() -> None:
+    if os.environ.get("RESUMATE_SERVE_UI", "1") == "0":
+        return
+    dist_dir = Path(
+        os.environ.get("RESUMATE_DIST_DIR")
+        or (Path(__file__).resolve().parent.parent.parent / "frontend" / "resumate-webapp" / "dist")
+    ).resolve()
+    index_html = dist_dir / "index.html"
+    if not index_html.is_file():
+        return
+    assets_dir = dist_dir / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="spa_assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def spa_fallback(full_path: str):
+        if full_path == "api" or full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not Found")
+        if full_path:
+            candidate = (dist_dir / full_path).resolve()
+            if candidate.is_relative_to(dist_dir) and candidate.is_file():
+                return FileResponse(candidate)
+        return FileResponse(index_html)
+
+
+_mount_spa()

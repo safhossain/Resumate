@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import threading
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -39,20 +40,35 @@ _RE_PHONE   = re.compile(r"(\+?\d[\d\s\-().]{7,})")
 _RE_URL     = re.compile(r"https?://|www\.|linkedin\.com|github\.com", re.I)
 _RE_LABELED = re.compile(r"^([^:]{1,40}):", re.I)   # "Frameworks: …"
 
-# YAKE extractor – instantiated once, thread-safe for reads
-try:
-    import yake as _yake
-    # KNOB placeholder.autoname: auto-suggested key names: email/phone/url/label regexes above, YAKE settings here
-    _YAKE = _yake.KeywordExtractor(lan="en", n=2, dedupLim=0.7, top=3, features=None)
-except Exception:
-    _YAKE = None
+# YAKE extractor – lazily initialized on first use (importing yake pulls in
+# networkx + numpy, adding ~600 ms to cold API startup).
+_YAKE = None
+_YAKE_LOADED = False
+_YAKE_LOCK = threading.Lock()
+
+
+def _get_yake():
+    global _YAKE, _YAKE_LOADED
+    if _YAKE_LOADED:
+        return _YAKE
+    with _YAKE_LOCK:
+        if not _YAKE_LOADED:
+            try:
+                import yake as _yake
+                # KNOB placeholder.autoname: auto-suggested key names: email/phone/url/label regexes above, YAKE settings here
+                _YAKE = _yake.KeywordExtractor(lan="en", n=2, dedupLim=0.7, top=3, features=None)
+            except Exception:
+                _YAKE = None
+            _YAKE_LOADED = True
+    return _YAKE
 
 
 def _yake_base(text: str) -> str | None:
-    if _YAKE is None:
+    yake_ext = _get_yake()
+    if yake_ext is None:
         return None
     try:
-        kws = _YAKE.extract_keywords(text)
+        kws = yake_ext.extract_keywords(text)
         if not kws:
             return None
         best = min(kws, key=lambda x: x[1])[0]

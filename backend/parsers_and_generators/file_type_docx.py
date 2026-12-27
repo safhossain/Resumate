@@ -1,8 +1,5 @@
-from docxtpl import DocxTemplate
-from docx import Document
 from typing import Dict, Optional
 from pathlib import Path
-from .docx_structure import visible_text
 import shutil
 
 from .file_type_base import FileType
@@ -18,6 +15,8 @@ def _remove_sentinel_paragraphs(docx_path: Path) -> int:
     Covers both body paragraphs and paragraphs inside table cells.
     Returns the number of paragraphs removed (0 = nothing to do).
     """
+    from docx import Document
+
     doc = Document(str(docx_path))
     removed = 0
 
@@ -48,9 +47,13 @@ class DOCXf(FileType):
         # Body + table cells only: exactly what the webapp viewer shows and
         # the user can mark. Header/footer/text-box text (which docx2txt
         # would include) is never sent to the LLM; it stays in the file.
+        from .docx_structure import visible_text
+
         return visible_text(self.res_path)
 
     def post_llm_process(self, context: Dict[str, str], metadata: Optional[dict] = None) -> Path:
+        from docxtpl import DocxTemplate
+
         self.context = escape_chars(context, "docx")
 
         orig = self.res_path

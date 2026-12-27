@@ -5,8 +5,6 @@ from __future__ import annotations
 import html as html_mod
 from pathlib import Path
 
-import mammoth
-
 
 def render_preview_html(output_path: Path, fmt: str) -> str:
     """Return an HTML preview of a rendered output file.
@@ -14,6 +12,8 @@ def render_preview_html(output_path: Path, fmt: str) -> str:
     docx -> mammoth HTML; txt -> escaped <pre>; tex/pdf -> download notice.
     """
     if fmt == "docx":
+        import mammoth
+
         with open(output_path, "rb") as fh:
             result = mammoth.convert_to_html(fh)
         return result.value
